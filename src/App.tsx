@@ -44,6 +44,7 @@ import { UploadRaceResultsScreen } from './components/UploadRaceResultsScreen'
 import { LeagueStandingsScreen } from './components/LeagueStandingsScreen'
 import { RaceStandingsScreen } from './components/RaceStandingsScreen'
 import { LeagueHallOfFameScreen } from './components/LeagueHallOfFameScreen'
+import { RaceTop3Podium } from './components/RaceTop3Podium'
 import {
   computeAlphabeticalFinalsSplit,
   exportFinalGridCsv,
@@ -5308,28 +5309,11 @@ export function App() {
                       </button>
                     </div>
 
-                    {/* TOP 3 CARD */}
-                    <div className="w-full bg-[#1C2228] border border-[#2A323B] rounded-3xl p-3.5 flex flex-col items-center gap-2 shadow-lg">
-                      <span className="font-display font-extrabold text-base tracking-wider text-[#FF6B00] uppercase">
-                        TOP 3
-                      </span>
-
-                      {[0, 1, 2].map((posIdx) => {
-                        const driverName =
-                          selectedRaceForDetail.top3Names?.[posIdx] ||
-                          'TO BE KNOWN'
-                        return (
-                          <div
-                            key={posIdx}
-                            className="w-full bg-[#2A323B] border border-[#36414D] rounded-full h-8 px-4 flex items-center justify-center"
-                          >
-                            <span className="font-display font-extrabold text-xs tracking-wider text-white uppercase truncate">
-                              {driverName}
-                            </span>
-                          </div>
-                        )
-                      })}
-                    </div>
+                    {/* TOP 3 PODIUM CARD (tap → full race standings) */}
+                    <RaceTop3Podium
+                      race={selectedRaceForDetail}
+                      onOpenStandings={() => setActiveView('league-race-standing')}
+                    />
 
                     {/* STANDING CARD BUTTON → full race classification + quali (RaceStandingsScreen) */}
                     <button
