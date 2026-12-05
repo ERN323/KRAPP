@@ -42,6 +42,7 @@ import { LogoCropModal } from './components/LogoCropModal'
 import { InviteRacersModal } from './components/InviteRacersModal'
 import { UploadRaceResultsScreen } from './components/UploadRaceResultsScreen'
 import { LeagueStandingsScreen } from './components/LeagueStandingsScreen'
+import { RaceStandingsScreen } from './components/RaceStandingsScreen'
 import {
   computeAlphabeticalFinalsSplit,
   exportFinalGridCsv,
@@ -127,6 +128,7 @@ export type AppView =
   | 'league-standing'
   | 'league-races'
   | 'league-race-detail'
+  | 'league-race-standing'
   | 'league-hall-of-fame'
   | 'league-options'
   | 'my-team'
@@ -5315,12 +5317,10 @@ export function App() {
                       })}
                     </div>
 
-                    {/* STANDING CARD BUTTON (To be developed later) */}
+                    {/* STANDING CARD BUTTON → full race classification + quali (RaceStandingsScreen) */}
                     <button
                       type="button"
-                      onClick={() =>
-                        handleOpenSettingAction('RACE STANDING')
-                      }
+                      onClick={() => setActiveView('league-race-standing')}
                       className="w-full bg-[#1C2228] hover:bg-[#242C35] border border-[#2A323B] hover:border-[#FF6B00]/60 active:scale-[0.99] transition-all rounded-3xl h-28 p-4 flex items-center justify-center shadow-lg cursor-pointer"
                     >
                       <span className="font-display font-extrabold text-xl tracking-wider text-[#FF6B00] uppercase">
@@ -5354,6 +5354,17 @@ export function App() {
             }}
           />
         )}
+
+        {/* ================= 10E-2. RACE STANDING SCREEN (one race: finals + quali) ================= */}
+        {activeView === 'league-race-standing' &&
+          selectedLeague &&
+          selectedRaceForDetail && (
+            <RaceStandingsScreen
+              league={selectedLeague}
+              race={selectedRaceForDetail}
+              onBack={() => setActiveView('league-race-detail')}
+            />
+          )}
 
         {/* ================= 10F. LEAGUE STANDINGS SCREEN ================= */}
         {activeView === 'league-standing' && selectedLeague && (

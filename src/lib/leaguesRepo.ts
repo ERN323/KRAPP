@@ -1055,3 +1055,159 @@ export async function fetchLeagueStandingsDataInSupabase(
 
   return { eventPoints, eventEntries }
 }
+
+// ---------------------------------------------------------------------------
+// Per-race STANDING screen: full results of one race day (`fn_get_event_results`)
+// ---------------------------------------------------------------------------
+export type RaceResultStatus = 'FIN' | 'DNF' | 'DNS' | 'DSQ'
+
+export interface EventResultsHeader {
+  eventId: string
+  name: string
+  eventDate: string
+  roundNo: number
+  location: string
+  trackConfig: string
+  trackSlug: string
+}
+
+export interface EventResultRow {
+  driverId: string
+  displayName: string
+  driverNumber: string
+  handle: string
+  isGuest: boolean
+  teamName: string | null
+  teamColorHex: string | null
+  tags: string[]
+  // Final
+  overallPos: number | null
+  isDsq: boolean
+  finalLetter: string | null
+  posInFinal: number | null
+  gridPos: number | null
+  status: RaceResultStatus | null
+  laps: number | null
+  totalTimeMs: number | null
+  penaltyMs: number
+  adjustedTimeMs: number | null
+  gapMs: number | null
+  gapLaps: number | null
+  diffText: string | null
+  bestLapMs: number | null
+  bestLapNo: number | null
+  bestSpeedKmh: number | null
+  kart: string | null
+  hasFastestLap: boolean
+  // Qualifying (combined over all quali groups)
+  qualiPos: number | null
+  qualiPointsPos: number | null
+  qualiBestLapMs: number | null
+  qualiSecondBestLapMs: number | null
+  qualiGapToPoleMs: number | null
+  qualiLaps: number | null
+  qualiTotalTimeMs: number | null
+  qualiDiffText: string | null
+  qualiBestLapNo: number | null
+  qualiBestSpeedKmh: number | null
+  qualiKart: string | null
+  qualiStatus: RaceResultStatus | null
+  hasPole: boolean
+  // Points
+  racePoints: number
+  qualiPoints: number
+  polePoints: number
+  fastestLapPoints: number
+  totalPoints: number
+}
+
+const numOrNull = (v: unknown): number | null =>
+  v === null || v === undefined || v === '' || Number.isNaN(Number(v))
+    ? null
+    : Number(v)
+
+const strOrNull = (v: unknown): string | null =>
+  v === null || v === undefined || String(v).trim() === '' ? null : String(v)
+
+const statusOrNull = (v: unknown): RaceResultStatus | null =>
+  v === 'FIN' || v === 'DNF' || v === 'DNS' || v === 'DSQ' ? v : null
+
+export async function fetchEventResultsInSupabase(eventId: string): Promise<{
+  event: EventResultsHeader | null
+  rows: EventResultRow[]
+}> {
+  const { data, error } = await supabase.rpc('fn_get_event_results', {
+    p_event_id: eventId,
+  })
+
+  if (error) {
+    throw new Error(error.message)
+  }
+  if (!data || typeof data !== 'object') {
+    return { event: null, rows: [] }
+  }
+
+  const obj = data as Record<string, unknown>
+  const ev = (obj.event || null) as Record<string, unknown> | null
+  const rawRows = Array.isArray(obj.rows) ? obj.rows : []
+
+  return {
+    event: ev
+      ? {
+          eventId: String(ev.eventId || eventId),
+          name: String(ev.name || 'Race'),
+          eventDate: String(ev.eventDate || ''),
+          roundNo: Number(ev.roundNo || 0),
+          location: String(ev.location || ''),
+          trackConfig: String(ev.trackConfig || ''),
+          trackSlug: String(ev.trackSlug || ''),
+        }
+      : null,
+    rows: rawRows.map((r: Record<string, unknown>) => ({
+      driverId: String(r.driverId || ''),
+      displayName: String(r.displayName || 'Driver'),
+      driverNumber: String(r.driverNumber || ''),
+      handle: String(r.handle || ''),
+      isGuest: Boolean(r.isGuest),
+      teamName: strOrNull(r.teamName),
+      teamColorHex: strOrNull(r.teamColorHex),
+      tags: Array.isArray(r.tags) ? r.tags.map((t: unknown) => String(t)) : [],
+      overallPos: numOrNull(r.overallPos),
+      isDsq: Boolean(r.isDsq),
+      finalLetter: strOrNull(r.finalLetter),
+      posInFinal: numOrNull(r.posInFinal),
+      gridPos: numOrNull(r.gridPos),
+      status: statusOrNull(r.status),
+      laps: numOrNull(r.laps),
+      totalTimeMs: numOrNull(r.totalTimeMs),
+      penaltyMs: Number(r.penaltyMs || 0),
+      adjustedTimeMs: numOrNull(r.adjustedTimeMs),
+      gapMs: numOrNull(r.gapMs),
+      gapLaps: numOrNull(r.gapLaps),
+      diffText: strOrNull(r.diffText),
+      bestLapMs: numOrNull(r.bestLapMs),
+      bestLapNo: numOrNull(r.bestLapNo),
+      bestSpeedKmh: numOrNull(r.bestSpeedKmh),
+      kart: strOrNull(r.kart),
+      hasFastestLap: Boolean(r.hasFastestLap),
+      qualiPos: numOrNull(r.qualiPos),
+      qualiPointsPos: numOrNull(r.qualiPointsPos),
+      qualiBestLapMs: numOrNull(r.qualiBestLapMs),
+      qualiSecondBestLapMs: numOrNull(r.qualiSecondBestLapMs),
+      qualiGapToPoleMs: numOrNull(r.qualiGapToPoleMs),
+      qualiLaps: numOrNull(r.qualiLaps),
+      qualiTotalTimeMs: numOrNull(r.qualiTotalTimeMs),
+      qualiDiffText: strOrNull(r.qualiDiffText),
+      qualiBestLapNo: numOrNull(r.qualiBestLapNo),
+      qualiBestSpeedKmh: numOrNull(r.qualiBestSpeedKmh),
+      qualiKart: strOrNull(r.qualiKart),
+      qualiStatus: statusOrNull(r.qualiStatus),
+      hasPole: Boolean(r.hasPole),
+      racePoints: Number(r.racePoints || 0),
+      qualiPoints: Number(r.qualiPoints || 0),
+      polePoints: Number(r.polePoints || 0),
+      fastestLapPoints: Number(r.fastestLapPoints || 0),
+      totalPoints: Number(r.totalPoints || 0),
+    })),
+  }
+}
