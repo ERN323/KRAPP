@@ -914,6 +914,8 @@ export async function uploadSessionResultsInSupabase(input: {
 
 export interface EventPointsRow {
   eventId: string
+  eventName?: string
+  eventDate?: string
   leagueId: string
   seasonId: string
   roundNo: number
@@ -941,6 +943,45 @@ export async function fetchLeagueStandingsDataInSupabase(
   eventPoints: EventPointsRow[]
   eventEntries: EventEntryRow[]
 }> {
+  // Primary path: SECURITY DEFINER RPC (reliable across nested security_invoker views & RLS)
+  const { data: rpcData, error: rpcErr } = await supabase.rpc(
+    'fn_get_league_standings_data',
+    { p_league_id: leagueId }
+  )
+
+  if (!rpcErr && rpcData && typeof rpcData === 'object') {
+    const obj = rpcData as Record<string, unknown>
+    const rawPts = Array.isArray(obj.eventPoints) ? obj.eventPoints : []
+    const rawEntries = Array.isArray(obj.eventEntries) ? obj.eventEntries : []
+
+    return {
+      eventPoints: rawPts.map((r: Record<string, unknown>) => ({
+        eventId: String(r.eventId || ''),
+        eventName: r.eventName ? String(r.eventName) : undefined,
+        eventDate: r.eventDate ? String(r.eventDate) : undefined,
+        leagueId: String(r.leagueId || ''),
+        seasonId: String(r.seasonId || ''),
+        roundNo: Number(r.roundNo || 0),
+        driverId: String(r.driverId || ''),
+        overallPos: r.overallPos != null ? Number(r.overallPos) : null,
+        qualiPos: r.qualiPos != null ? Number(r.qualiPos) : null,
+        isDsq: Boolean(r.isDsq),
+        racePoints: Number(r.racePoints || 0),
+        qualiPoints: Number(r.qualiPoints || 0),
+        polePoints: Number(r.polePoints || 0),
+        fastestLapPoints: Number(r.fastestLapPoints || 0),
+        totalPoints: Number(r.totalPoints || 0),
+      })),
+      eventEntries: rawEntries.map((e: Record<string, unknown>) => ({
+        eventId: String(e.eventId || ''),
+        driverId: String(e.driverId || ''),
+        teamId: e.teamId ? String(e.teamId) : null,
+        isReserve: Boolean(e.isReserve),
+      })),
+    }
+  }
+
+  // Fallback direct query on `v_event_points` if RPC migration hasn't been run yet
   const { data: ptsRows, error: ptsErr } = await supabase
     .from('v_event_points')
     .select(

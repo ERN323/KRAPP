@@ -108,7 +108,7 @@ export const LeagueStandingsScreen: React.FC<LeagueStandingsScreenProps> = ({
   const [eventPoints, setEventPoints] = useState<EventPointsRow[]>([])
   const [eventEntries, setEventEntries] = useState<EventEntryRow[]>([])
 
-  // Available years extracted from scheduled/completed league events
+  // Available years extracted from scheduled/completed league events & loaded results
   const availableYears = useMemo(() => {
     const years = new Set<string>()
     events.forEach((ev) => {
@@ -116,11 +116,16 @@ export const LeagueStandingsScreen: React.FC<LeagueStandingsScreenProps> = ({
         years.add(ev.eventDate.slice(0, 4))
       }
     })
+    eventPoints.forEach((p) => {
+      if (p.eventDate && p.eventDate.length >= 4) {
+        years.add(p.eventDate.slice(0, 4))
+      }
+    })
     if (years.size === 0) {
       years.add(String(new Date().getFullYear()))
     }
     return Array.from(years).sort((a, b) => b.localeCompare(a))
-  }, [events])
+  }, [events, eventPoints])
 
   // Default to the year of the latest event that has points, or the latest available year
   const [selectedYear, setSelectedYear] = useState<string>(
@@ -145,7 +150,13 @@ export const LeagueStandingsScreen: React.FC<LeagueStandingsScreenProps> = ({
         const resultYears = Array.from(
           new Set(
             res.eventPoints
-              .map((p) => eventById.get(p.eventId)?.eventDate?.slice(0, 4))
+              .map(
+                (p) =>
+                  (p.eventDate || eventById.get(p.eventId)?.eventDate)?.slice(
+                    0,
+                    4
+                  )
+              )
               .filter((y): y is string => Boolean(y))
           )
         ).sort((a, b) => b.localeCompare(a))
@@ -162,7 +173,7 @@ export const LeagueStandingsScreen: React.FC<LeagueStandingsScreenProps> = ({
     return () => {
       active = false
     }
-  }, [league.id, events])
+  }, [league.id])
 
   const eventsMap = useMemo(
     () => new Map(events.map((ev) => [ev.id, ev])),
@@ -183,8 +194,8 @@ export const LeagueStandingsScreen: React.FC<LeagueStandingsScreenProps> = ({
   const filteredEventPoints = useMemo(() => {
     if (selectedYear === 'ALL') return eventPoints
     return eventPoints.filter((p) => {
-      const ev = eventsMap.get(p.eventId)
-      return ev?.eventDate?.startsWith(selectedYear)
+      const dateStr = p.eventDate || eventsMap.get(p.eventId)?.eventDate || ''
+      return dateStr.startsWith(selectedYear)
     })
   }, [eventPoints, eventsMap, selectedYear])
 
@@ -237,8 +248,8 @@ export const LeagueStandingsScreen: React.FC<LeagueStandingsScreenProps> = ({
 
           return {
             eventId: p.eventId,
-            eventName: ev?.name || `Round ${p.roundNo}`,
-            eventDate: ev?.eventDate || '',
+            eventName: p.eventName || ev?.name || `Round ${p.roundNo}`,
+            eventDate: p.eventDate || ev?.eventDate || '',
             overallPos: p.overallPos,
             qualiPos: p.qualiPos,
             totalPoints: p.totalPoints,
