@@ -911,3 +911,83 @@ export async function uploadSessionResultsInSupabase(input: {
 
   return String(data)
 }
+
+export interface EventPointsRow {
+  eventId: string
+  leagueId: string
+  seasonId: string
+  roundNo: number
+  driverId: string
+  overallPos: number | null
+  qualiPos: number | null
+  isDsq: boolean
+  racePoints: number
+  qualiPoints: number
+  polePoints: number
+  fastestLapPoints: number
+  totalPoints: number
+}
+
+export interface EventEntryRow {
+  eventId: string
+  driverId: string
+  teamId: string | null
+  isReserve: boolean
+}
+
+export async function fetchLeagueStandingsDataInSupabase(
+  leagueId: string
+): Promise<{
+  eventPoints: EventPointsRow[]
+  eventEntries: EventEntryRow[]
+}> {
+  const { data: ptsRows, error: ptsErr } = await supabase
+    .from('v_event_points')
+    .select(
+      'event_id, league_id, season_id, round_no, driver_id, overall_pos, quali_pos, is_dsq, race_points, quali_points, pole_points, fastest_lap_points, total_points'
+    )
+    .eq('league_id', leagueId)
+
+  if (ptsErr || !Array.isArray(ptsRows)) {
+    return { eventPoints: [], eventEntries: [] }
+  }
+
+  const eventPoints: EventPointsRow[] = ptsRows.map(
+    (r: Record<string, unknown>) => ({
+      eventId: String(r.event_id || ''),
+      leagueId: String(r.league_id || ''),
+      seasonId: String(r.season_id || ''),
+      roundNo: Number(r.round_no || 0),
+      driverId: String(r.driver_id || ''),
+      overallPos: r.overall_pos != null ? Number(r.overall_pos) : null,
+      qualiPos: r.quali_pos != null ? Number(r.quali_pos) : null,
+      isDsq: Boolean(r.is_dsq),
+      racePoints: Number(r.race_points || 0),
+      qualiPoints: Number(r.quali_points || 0),
+      polePoints: Number(r.pole_points || 0),
+      fastestLapPoints: Number(r.fastest_lap_points || 0),
+      totalPoints: Number(r.total_points || 0),
+    })
+  )
+
+  const uniqueEventIds = Array.from(new Set(eventPoints.map((p) => p.eventId)))
+  let eventEntries: EventEntryRow[] = []
+
+  if (uniqueEventIds.length > 0) {
+    const { data: entryRows } = await supabase
+      .from('event_entries')
+      .select('event_id, driver_id, team_id, is_reserve')
+      .in('event_id', uniqueEventIds)
+
+    if (Array.isArray(entryRows)) {
+      eventEntries = entryRows.map((e: Record<string, unknown>) => ({
+        eventId: String(e.event_id || ''),
+        driverId: String(e.driver_id || ''),
+        teamId: e.team_id ? String(e.team_id) : null,
+        isReserve: Boolean(e.is_reserve),
+      }))
+    }
+  }
+
+  return { eventPoints, eventEntries }
+}
