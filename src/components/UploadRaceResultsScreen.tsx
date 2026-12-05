@@ -1024,62 +1024,40 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
           {/* Two Big Stacked Cards Matching Wireframe: RACE & QUALIFICATION */}
           <div className="flex-1 flex flex-col gap-4">
             {/* 1. RACE CARD */}
-            <div className="flex-1 flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setUploadMode('RACE')
-                  setErrorMsg('')
-                  setSuccessMsg('')
-                  setFinalExportMsg('')
-                  setParsedRows([])
-                  setParseWarnings([])
-                  setUploadedFileNames([])
-                  setPhotoPreviewUrl(null)
-                  setStep('upload-data')
-                }}
-                className="group w-full flex-1 min-h-[165px] bg-[#1C2228] hover:bg-[#222930] border-2 border-[#2A323B] hover:border-[#FF6B00]/80 active:scale-[0.99] transition-all rounded-3xl p-6 flex flex-col items-center justify-center text-center gap-2 shadow-xl cursor-pointer relative"
-              >
-                <div className="w-14 h-14 rounded-2xl bg-[#14191E] border border-[#2A323B] group-hover:border-[#FF6B00]/60 flex items-center justify-center text-[#FF6B00] mb-1">
-                  <Flag className="w-7 h-7" />
-                </div>
-                <span className="font-display font-extrabold text-3xl tracking-wider text-[#FF6B00] uppercase">
-                  RACE
-                </span>
-                <span className="text-xs text-[#8A99AD] max-w-[230px]">
-                  Upload Final A / B / C race results & export alphabetical Finals grid
-                </span>
-                {finalsSplitGroups.length > 0 && (
-                  <span className="mt-1 text-[10px] font-extrabold uppercase tracking-wider px-3 py-0.5 rounded-full bg-[#38BDF8]/15 border border-[#38BDF8]/40 text-[#38BDF8]">
-                    Finals A
-                    {finalsSplitGroups.length > 1
-                      ? `–${finalsSplitGroups[finalsSplitGroups.length - 1].letter}`
-                      : ''}{' '}
-                    Ready ({qualyUploadedCount} Qualy Drivers)
-                  </span>
-                )}
-              </button>
-
+            <button
+              type="button"
+              onClick={() => {
+                setUploadMode('RACE')
+                setErrorMsg('')
+                setSuccessMsg('')
+                setFinalExportMsg('')
+                setParsedRows([])
+                setParseWarnings([])
+                setUploadedFileNames([])
+                setPhotoPreviewUrl(null)
+                setStep('upload-data')
+              }}
+              className="group w-full flex-1 min-h-[180px] bg-[#1C2228] hover:bg-[#222930] border-2 border-[#2A323B] hover:border-[#FF6B00]/80 active:scale-[0.99] transition-all rounded-3xl p-6 flex flex-col items-center justify-center text-center gap-2 shadow-xl cursor-pointer relative"
+            >
+              <div className="w-14 h-14 rounded-2xl bg-[#14191E] border border-[#2A323B] group-hover:border-[#FF6B00]/60 flex items-center justify-center text-[#FF6B00] mb-1">
+                <Flag className="w-7 h-7" />
+              </div>
+              <span className="font-display font-extrabold text-3xl tracking-wider text-[#FF6B00] uppercase">
+                RACE
+              </span>
+              <span className="text-xs text-[#8A99AD] max-w-[230px]">
+                Upload Final A / B / C race results & export alphabetical Finals grid
+              </span>
               {finalsSplitGroups.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleExportFinalGridCsv}
-                  className="w-full rounded-full h-11 px-5 bg-[#14191E] hover:bg-[#192026] border-2 border-[#FF6B00] active:scale-[0.99] transition-all flex items-center justify-center gap-2 shadow-md cursor-pointer"
-                >
-                  <Download className="w-4 h-4 text-[#FF6B00]" />
-                  <span className="font-display font-extrabold text-sm sm:text-base tracking-wider text-[#FF6B00] uppercase">
-                    EXPORT FINAL GRID (FOR TRACK)
-                  </span>
-                </button>
+                <span className="mt-1 text-[10px] font-extrabold uppercase tracking-wider px-3 py-0.5 rounded-full bg-[#38BDF8]/15 border border-[#38BDF8]/40 text-[#38BDF8]">
+                  Finals A
+                  {finalsSplitGroups.length > 1
+                    ? `–${finalsSplitGroups[finalsSplitGroups.length - 1].letter}`
+                    : ''}{' '}
+                  Ready ({qualyUploadedCount} Qualy Drivers)
+                </span>
               )}
-
-              {finalExportMsg && (
-                <div className="flex items-center gap-2 bg-[#38BDF8]/10 border border-[#38BDF8]/40 rounded-2xl p-2.5 text-[11px] text-[#38BDF8] font-semibold">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>{finalExportMsg}</span>
-                </div>
-              )}
-            </div>
+            </button>
 
             {/* 2. QUALIFICATION CARD */}
             <button
