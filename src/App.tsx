@@ -5315,16 +5315,6 @@ export function App() {
                       onOpenStandings={() => setActiveView('league-race-standing')}
                     />
 
-                    {/* STANDING CARD BUTTON → full race classification + quali (RaceStandingsScreen) */}
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('league-race-standing')}
-                      className="w-full bg-[#1C2228] hover:bg-[#242C35] border border-[#2A323B] hover:border-[#FF6B00]/60 active:scale-[0.99] transition-all rounded-3xl h-28 p-4 flex items-center justify-center shadow-lg cursor-pointer"
-                    >
-                      <span className="font-display font-extrabold text-xl tracking-wider text-[#FF6B00] uppercase">
-                        STANDING
-                      </span>
-                    </button>
                   </div>
                 )}
               </div>
