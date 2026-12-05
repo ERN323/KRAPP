@@ -638,27 +638,39 @@ export const RaceStandingsScreen: React.FC<RaceStandingsScreenProps> = ({
           </div>
         )}
 
-        {/* Race summary strip: pole, fastest lap, finals */}
+        {/* Race summary rows: pole, fastest lap, field (stacked full-width so nothing truncates) */}
         {!searchQuery && (
-          <div className="grid grid-cols-3 gap-1.5">
-            <StatCell
-              label="Pole"
-              value={poleRow ? `${poleRow.displayName} · ${lap(poleRow.qualiBestLapMs)}` : '—'}
-              accent="orange"
-            />
-            <StatCell
-              label="Fastest lap"
-              value={
-                fastestLapRow
+          <div className="flex flex-col gap-1.5">
+            <div className="bg-[#1C2228] border border-[#2A323B] rounded-xl px-3.5 py-2 flex items-center justify-between gap-3">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8A99AD] shrink-0">
+                POLE
+              </span>
+              <span className="font-mono font-bold text-xs text-[#FF6B00] text-right">
+                {poleRow
+                  ? `${poleRow.displayName} · ${lap(poleRow.qualiBestLapMs)}`
+                  : '—'}
+              </span>
+            </div>
+
+            <div className="bg-[#1C2228] border border-[#2A323B] rounded-xl px-3.5 py-2 flex items-center justify-between gap-3">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8A99AD] shrink-0">
+                FASTEST LAP
+              </span>
+              <span className="font-mono font-bold text-xs text-[#A855F7] text-right">
+                {fastestLapRow
                   ? `${fastestLapRow.displayName} · ${lap(fastestLapRow.bestLapMs)}`
-                  : '—'
-              }
-              accent="purple"
-            />
-            <StatCell
-              label="Field"
-              value={`${rows.length} drivers · ${finalsCount} final${finalsCount === 1 ? '' : 's'}`}
-            />
+                  : '—'}
+              </span>
+            </div>
+
+            <div className="bg-[#1C2228] border border-[#2A323B] rounded-xl px-3.5 py-2 flex items-center justify-between gap-3">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8A99AD] shrink-0">
+                FIELD
+              </span>
+              <span className="font-mono font-bold text-xs text-white text-right">
+                {`${rows.length} drivers · ${finalsCount} final${finalsCount === 1 ? '' : 's'}`}
+              </span>
+            </div>
           </div>
         )}
 
