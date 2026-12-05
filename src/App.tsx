@@ -43,6 +43,7 @@ import { InviteRacersModal } from './components/InviteRacersModal'
 import { UploadRaceResultsScreen } from './components/UploadRaceResultsScreen'
 import { LeagueStandingsScreen } from './components/LeagueStandingsScreen'
 import { RaceStandingsScreen } from './components/RaceStandingsScreen'
+import { LeagueHallOfFameScreen } from './components/LeagueHallOfFameScreen'
 import {
   computeAlphabeticalFinalsSplit,
   exportFinalGridCsv,
@@ -1413,6 +1414,19 @@ export function App() {
     setLeagueRaceEvents(events)
   }
 
+  const handleOpenLeagueHallOfFame = async () => {
+    if (!selectedLeague) return
+    setActiveView('league-hall-of-fame')
+    const [members, teams, events] = await Promise.all([
+      fetchLeagueMembers(selectedLeague.id),
+      fetchLeagueTeamsWithRosters(selectedLeague.id),
+      fetchLeagueEventsInSupabase(selectedLeague.id),
+    ])
+    setLeagueMembers(members)
+    setLeagueTeams(teams)
+    setLeagueRaceEvents(events)
+  }
+
   const handleExportRaceFinalGrid = async (race: LeagueRaceEvent) => {
     if (!selectedLeague) return
     setIsExportingFinalGrid(true)
@@ -2306,7 +2320,7 @@ export function App() {
 
               <button
                 type="button"
-                onClick={() => setActiveView('league-hall-of-fame')}
+                onClick={handleOpenLeagueHallOfFame}
                 className="w-full flex-1 bg-[#1C2228] hover:bg-[#222930] border border-[#2A323B] hover:border-[#FF6B00]/60 active:scale-[0.99] transition-all rounded-2xl p-5 flex items-center justify-between text-left shadow-lg cursor-pointer"
               >
                 <div>
@@ -5377,6 +5391,17 @@ export function App() {
           />
         )}
 
+        {/* ================= 10G. LEAGUE HALL OF FAME SCREEN ================= */}
+        {activeView === 'league-hall-of-fame' && selectedLeague && (
+          <LeagueHallOfFameScreen
+            league={selectedLeague}
+            members={leagueMembers}
+            teams={leagueTeams}
+            events={leagueRaceEvents}
+            onBack={() => setActiveView('league-detail')}
+          />
+        )}
+
         {/* ================= 11. NOTIFICATIONS SCREEN (Bell on Homescreen) ================= */}
         {activeView === 'notifications' && (
           <div className="flex flex-col flex-1 w-full">
@@ -5429,24 +5454,19 @@ export function App() {
         )}
 
         {/* ================= PLACEHOLDER SUB-VIEWS ================= */}
-        {(activeView === 'league-hall-of-fame' ||
-          activeView === 'league-setting-action' ||
+        {(activeView === 'league-setting-action' ||
           activeView === 'history') && (
           <div className="flex flex-col flex-1 w-full">
             <TrackDayHeader
               sectionTitle={
-                activeView === 'league-hall-of-fame'
-                  ? 'HALL OF FAME'
-                  : activeView === 'league-setting-action'
-                    ? selectedSettingActionTitle
-                    : 'RACE HISTORY'
+                activeView === 'league-setting-action'
+                  ? selectedSettingActionTitle
+                  : 'RACE HISTORY'
               }
               sectionSubtitle={selectedLeague?.name}
               onBack={() => {
                 if (activeView === 'league-setting-action') {
                   setActiveView('league-options')
-                } else if (activeView === 'league-hall-of-fame') {
-                  setActiveView('league-detail')
                 } else {
                   setActiveView('home')
                 }
@@ -5457,8 +5477,6 @@ export function App() {
 
             <div className="flex-1 mx-5 bg-[#1C2228] border border-[#2A323B] rounded-2xl p-6 flex flex-col items-center justify-center text-center shadow-lg">
               <p className="font-display font-extrabold text-2xl text-white uppercase tracking-wide mb-1">
-                {activeView === 'league-hall-of-fame' &&
-                  `${selectedLeague?.name} — Hall of Fame`}
                 {activeView === 'league-setting-action' && selectedSettingActionTitle}
                 {activeView === 'history' && 'Race History View'}
               </p>
@@ -5470,8 +5488,6 @@ export function App() {
                 onClick={() => {
                   if (activeView === 'league-setting-action') {
                     setActiveView('league-options')
-                  } else if (activeView === 'league-hall-of-fame') {
-                    setActiveView('league-detail')
                   } else {
                     setActiveView('home')
                   }
