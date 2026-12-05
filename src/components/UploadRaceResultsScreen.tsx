@@ -9,13 +9,18 @@ import {
   Download,
   Plus,
   Trash2,
-  ChevronDown,
   Flag,
   Users,
   FileSpreadsheet,
   Sparkles,
+  Lock,
+  Unlock,
+  ChevronRight,
+  ChevronDown,
+  Car,
 } from 'lucide-react'
 import { TrackDayHeader } from './TrackDayTheme'
+import { findKartingTrack, getTrackSvgUrl } from './KartingTracks'
 import {
   League,
   LeagueMemberItem,
@@ -28,15 +33,62 @@ import {
 import {
   ParsedSessionRow,
   SessionResultStatus,
+  RandomizedQualySlot,
   decodeCsvFileBuffer,
   parseSpeedhiveCsvText,
   parseTimeMs,
   buildMemberTrackDriverId,
-  generateRandomQualyHeats,
+  generateQualyOrderSlots,
   computeAlphabeticalFinalsSplit,
   formatMsToLapText,
-  QualyHeatGroup,
 } from '../lib/speedhiveParser'
+
+export type UploadWorkflowStep =
+  | 'select-race'
+  | 'select-session'
+  | 'qualy-randomizer'
+  | 'upload-data'
+
+interface StoredLockedQualy {
+  locked: boolean
+  lockedAt: string | null
+  participantCount: number
+  availableKartCount: number
+  slots: RandomizedQualySlot[]
+}
+
+const getQualyStorageKey = (leagueId: string, eventId: string) =>
+  `krapp_qualy_randomizer_v1_${leagueId}_${eventId}`
+
+const readStoredQualy = (
+  leagueId: string,
+  eventId: string
+): StoredLockedQualy | null => {
+  try {
+    const raw = localStorage.getItem(getQualyStorageKey(leagueId, eventId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as StoredLockedQualy
+    if (!Array.isArray(parsed.slots)) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+const writeStoredQualy = (
+  leagueId: string,
+  eventId: string,
+  data: StoredLockedQualy
+) => {
+  try {
+    localStorage.setItem(
+      getQualyStorageKey(leagueId, eventId),
+      JSON.stringify(data)
+    )
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 interface UploadRaceResultsScreenProps {
   league: League
@@ -61,39 +113,43 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
   onScheduleNewRace,
   onResultsPublished,
 }) => {
-  // 1. Mode: 'QUALY' or 'RACE' (Finals) — Only these two choices!
+  // Multi-step workflow state
+  const [step, setStep] = useState<UploadWorkflowStep>('select-race')
   const [uploadMode, setUploadMode] = useState<'QUALY' | 'RACE'>('QUALY')
+  const [selectedEventId, setSelectedEventId] = useState<string>('')
 
-  // 2. Selected Scheduled Race (`DATE` in wireframe)
-  const [selectedEventId, setSelectedEventId] = useState<string>(
-    () => events[0]?.id || ''
+  // Step 3: Qualification Randomizer State (persisted per event in localStorage — no new DB table needed)
+  const [participantCountInput, setParticipantCountInput] = useState<string>(
+    () => String(members.length > 0 ? members.length : 12)
   )
-  const [isDateDropdownOpen, setIsDateDropdownOpen] = useState(false)
+  const [availableKartCountInput, setAvailableKartCountInput] =
+    useState<string>('12')
+  const [selectedMemberIdsForQualy, setSelectedMemberIdsForQualy] = useState<
+    string[]
+  >(() => members.map((m) => m.driverId))
+  const [showRacerSelector, setShowRacerSelector] = useState(false)
+  const [qualySlots, setQualySlots] = useState<RandomizedQualySlot[]>([])
+  const [isQualyLocked, setIsQualyLocked] = useState(false)
+  const [qualyLockedAt, setQualyLockedAt] = useState<string | null>(null)
+  const [confirmUnlocking, setConfirmUnlocking] = useState(false)
+  const [qualyGroupFilter, setQualyGroupFilter] = useState<string>('ALL')
+  const [qualyStatusMsg, setQualyStatusMsg] = useState('')
 
-  // 3. RACER COUNT / Available Karts per Heat (no upper limit, defaults to 12)
-  const [maxKartsPerHeat, setMaxKartsPerHeat] = useState<string>('12')
-
-  // 4. Event Upload State from Supabase (Combined Quali & saved driver aliases)
+  // Event Upload State from Supabase (Combined Quali & saved driver aliases)
   const [eventUploadState, setEventUploadState] = useState<EventUploadState>({
     uploadedSessions: [],
     combinedQuali: [],
     aliases: [],
   })
   const [loadingEventState, setLoadingEventState] = useState(false)
-
-  // 5. Qualy Randomizer & Finals Grid Helpers
-  const [showQualyRandomizer, setShowQualyRandomizer] = useState(false)
-  const [randomizedHeats, setRandomizedHeats] = useState<QualyHeatGroup[]>([])
   const [showFinalsSplit, setShowFinalsSplit] = useState(false)
 
-  // 6. Parsed / Editable Rows for Validation before upload (auto-sorted!)
+  // Step 4: Data Upload & Validation State
   const [parsedRows, setParsedRows] = useState<ParsedSessionRow[]>([])
   const [parseWarnings, setParseWarnings] = useState<string[]>([])
   const [uploadedFileNames, setUploadedFileNames] = useState<string[]>([])
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null)
   const [isScanningPhoto, setIsScanningPhoto] = useState(false)
-
-  // 7. Submission State
   const [isPublishing, setIsPublishing] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
@@ -101,14 +157,27 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
   const csvInputRef = useRef<HTMLInputElement>(null)
   const photoInputRef = useRef<HTMLInputElement>(null)
 
+  // Sync default participating members when members list finishes loading
   useEffect(() => {
-    if (!selectedEventId && events.length > 0) {
-      setSelectedEventId(events[0].id)
+    if (members.length > 0 && selectedMemberIdsForQualy.length === 0) {
+      setSelectedMemberIdsForQualy(members.map((m) => m.driverId))
+      if (!isQualyLocked && qualySlots.length === 0) {
+        setParticipantCountInput(String(members.length))
+      }
     }
-  }, [events, selectedEventId])
+  }, [members])
 
   const selectedEvent =
-    events.find((e) => e.id === selectedEventId) || events[0] || null
+    events.find((e) => e.id === selectedEventId) || null
+
+  const lookupTeamName = (driverId: string): string => {
+    const member = members.find((m) => m.driverId === driverId)
+    if (member?.teamName) return member.teamName
+    return (
+      teams.find((t) => t.members.some((tm) => tm.driverId === driverId))
+        ?.name || ''
+    )
+  }
 
   const refreshEventState = async (eventId: string) => {
     if (!eventId) return
@@ -121,23 +190,219 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
     }
   }
 
-  useEffect(() => {
-    if (selectedEvent?.id) {
-      refreshEventState(selectedEvent.id)
+  // Load saved/locked Qualy state & Supabase event state when a race card is picked
+  const handleSelectRaceCard = (ev: LeagueRaceEvent) => {
+    setSelectedEventId(ev.id)
+    setErrorMsg('')
+    setSuccessMsg('')
+    setQualyStatusMsg('')
+    setConfirmUnlocking(false)
+    setQualyGroupFilter('ALL')
+    setParsedRows([])
+    setParseWarnings([])
+    setUploadedFileNames([])
+    setPhotoPreviewUrl(null)
+
+    const stored = readStoredQualy(league.id, ev.id)
+    if (stored && stored.slots.length > 0) {
+      setQualySlots(stored.slots)
+      setIsQualyLocked(stored.locked)
+      setQualyLockedAt(stored.lockedAt)
+      setParticipantCountInput(String(stored.participantCount))
+      setAvailableKartCountInput(String(stored.availableKartCount))
+    } else {
+      setQualySlots([])
+      setIsQualyLocked(false)
+      setQualyLockedAt(null)
+      setParticipantCountInput(
+        String(members.length > 0 ? members.length : 12)
+      )
+      setAvailableKartCountInput('12')
     }
-  }, [selectedEvent?.id])
 
-  const parsedMaxKarts = Math.max(1, parseInt(maxKartsPerHeat, 10) || 12)
+    refreshEventState(ev.id)
+    setStep('select-session')
+  }
 
-  // Compute Alphabetical Finals Split (A, B, C, D, E, F...) from Combined Qualifying
-  const finalsSplitGroups = computeAlphabeticalFinalsSplit(
-    eventUploadState.combinedQuali,
-    parsedMaxKarts
+  const parsedParticipantCount = Math.max(
+    1,
+    parseInt(participantCountInput, 10) || 1
+  )
+  const parsedAvailableKarts = Math.max(
+    1,
+    parseInt(availableKartCountInput, 10) || 12
   )
 
-  // Automatically sort and merge rows by mode:
-  // - QUALY: sorted by fastest `bestLapMs` ascending (DNS/null at bottom), keeping best lap if same driver appears in multiple files
-  // - RACE: sorted by Final group letter (from Qualy rank) -> status (FIN, DNF, DNS, DSQ) -> laps desc -> totalTimeMs asc
+  const expectedQualyHeatCount = Math.max(
+    1,
+    Math.ceil(parsedParticipantCount / parsedAvailableKarts)
+  )
+
+  // Compute Alphabetical Finals Split (A, B, C...) from Combined Qualifying
+  const finalsSplitGroups = computeAlphabeticalFinalsSplit(
+    eventUploadState.combinedQuali,
+    parsedAvailableKarts
+  )
+
+  // Generate randomized Qualification order (`Qualy A`, `Qualy B`, `Qualy C`, ...)
+  const handleRandomizeQualification = () => {
+    if (!selectedEvent || isQualyLocked) return
+
+    const poolMembers =
+      selectedMemberIdsForQualy.length > 0
+        ? members.filter((m) => selectedMemberIdsForQualy.includes(m.driverId))
+        : members
+
+    const generated = generateQualyOrderSlots(
+      poolMembers,
+      parsedParticipantCount,
+      parsedAvailableKarts,
+      lookupTeamName
+    )
+    setQualySlots(generated)
+    setQualyGroupFilter('ALL')
+    setConfirmUnlocking(false)
+    setQualyStatusMsg(
+      `Randomized ${generated.length} participants across ${Math.max(
+        1,
+        new Set(generated.map((s) => s.qualyLetter)).size
+      )} equal qualification group(s).`
+    )
+
+    writeStoredQualy(league.id, selectedEvent.id, {
+      locked: false,
+      lockedAt: null,
+      participantCount: parsedParticipantCount,
+      availableKartCount: parsedAvailableKarts,
+      slots: generated,
+    })
+  }
+
+  // Lock the randomized qualification order so it cannot be accidentally mixed up
+  const handleLockQualification = () => {
+    if (!selectedEvent || qualySlots.length === 0) return
+    const nowIso = new Date().toISOString()
+    setIsQualyLocked(true)
+    setQualyLockedAt(nowIso)
+    setConfirmUnlocking(false)
+    setShowRacerSelector(false)
+    setQualyStatusMsg(
+      'Qualification order is LOCKED. Randomizing & count edits are disabled so the heats cannot get mixed up.'
+    )
+
+    writeStoredQualy(league.id, selectedEvent.id, {
+      locked: true,
+      lockedAt: nowIso,
+      participantCount: parsedParticipantCount,
+      availableKartCount: parsedAvailableKarts,
+      slots: qualySlots,
+    })
+  }
+
+  const handleConfirmUnlockQualification = () => {
+    if (!selectedEvent) return
+    setIsQualyLocked(false)
+    setQualyLockedAt(null)
+    setConfirmUnlocking(false)
+    setQualyStatusMsg('Qualification unlocked. You can now edit or re-shuffle.')
+
+    writeStoredQualy(league.id, selectedEvent.id, {
+      locked: false,
+      lockedAt: null,
+      participantCount: parsedParticipantCount,
+      availableKartCount: parsedAvailableKarts,
+      slots: qualySlots,
+    })
+  }
+
+  // Export Qualification Order CSV (`Qualy A`, `Qualy B`, `Qualy C` + Track `Driver ID`)
+  const handleExportQualificationOrderCsv = () => {
+    if (!selectedEvent || qualySlots.length === 0) return
+
+    const escapeCsv = (val: string) => {
+      const s = String(val ?? '')
+      if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+        return `"${s.replace(/"/g, '""')}"`
+      }
+      return s
+    }
+
+    const header =
+      'Qualy Group,Grid Pos,Name,Surname,Number,Team,Driver ID'
+    const rows = qualySlots.map((slot) =>
+      [
+        escapeCsv(`Qualy ${slot.qualyLetter}`),
+        escapeCsv(String(slot.gridPos)),
+        escapeCsv(slot.firstName),
+        escapeCsv(slot.surname),
+        escapeCsv(slot.driverNumber),
+        escapeCsv(slot.teamName),
+        escapeCsv(slot.trackDriverId),
+      ].join(',')
+    )
+
+    const csv = '\uFEFF' + [header, ...rows].join('\r\n')
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    const safeRaceSlug = selectedEvent.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+    a.href = url
+    a.download = `${safeRaceSlug || 'race'}_qualification_order.csv`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+
+    setQualyStatusMsg(
+      `Exported ${qualySlots.length} drivers to ${safeRaceSlug || 'race'}_qualification_order.csv!`
+    )
+  }
+
+  // Download SpeedHive-compatible CSV template (for Step 4 "DOWNLOAD CSV FOR DATA UPLOAD")
+  const handleDownloadUploadTemplateCsv = () => {
+    if (!selectedEvent) return
+    const isQualy = uploadMode === 'QUALY'
+    const headers = isQualy
+      ? 'Pos,Start Number,Competitor,Class,Diff,Laps,Best Lap,Best Lap No.,Best Speed'
+      : 'Pos,Start Number,Competitor,Class,Total Time,Diff,Laps,Best Lap,Best Lap No.,Best Speed'
+
+    const sourceList =
+      isQualy && qualySlots.length > 0
+        ? qualySlots.map((s, idx) => ({
+            pos: idx + 1,
+            num: s.driverNumber,
+            comp: s.trackDriverId,
+            cls: `Qualy ${s.qualyLetter}`,
+          }))
+        : members.map((m, idx) => ({
+            pos: idx + 1,
+            num: m.driverNumber || String(idx + 1),
+            comp: buildMemberTrackDriverId(m, idx),
+            cls: league.name,
+          }))
+
+    const rows = sourceList.map((r) =>
+      isQualy
+        ? `${r.pos},${r.num},"${r.comp}","${r.cls}",0,0,0,0,0`
+        : `${r.pos},${r.num},"${r.comp}","${r.cls}",00:00.000,0,0,0,0,0`
+    )
+
+    const csv = '\uFEFF' + [headers, ...rows].join('\r\n')
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${selectedEvent.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${uploadMode.toLowerCase()}_template.csv`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+  }
+
+  // Automatically sort and merge rows by mode
   const sortAndMergeRows = (
     rowsToMerge: ParsedSessionRow[],
     mode: 'QUALY' | 'RACE'
@@ -152,7 +417,6 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
       if (!existing) {
         byKey.set(key, r)
       } else if (mode === 'QUALY') {
-        // Keep faster bestLapMs
         const keepNew =
           r.bestLapMs != null &&
           (existing.bestLapMs == null || r.bestLapMs < existing.bestLapMs)
@@ -172,7 +436,7 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
         if (qEntry && qEntry.splitPos > 0) {
           const idx = Math.min(
             25,
-            Math.floor((qEntry.splitPos - 1) / parsedMaxKarts)
+            Math.floor((qEntry.splitPos - 1) / parsedAvailableKarts)
           )
           return String.fromCharCode(65 + idx)
         }
@@ -221,69 +485,6 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
     }))
   }
 
-  // Generate randomized equal Qualy heats (any number of heats needed)
-  const handleRunQualyRandomizer = () => {
-    const heats = generateRandomQualyHeats(members, parsedMaxKarts)
-    setRandomizedHeats(heats)
-    setShowQualyRandomizer(true)
-  }
-
-  const handleExportQualyHeatsCsv = () => {
-    if (randomizedHeats.length === 0) return
-    const header = 'Qualy Heat,Grid Pos,Name,Surname,Number,Team,Driver ID'
-    const lines: string[] = [header]
-    randomizedHeats.forEach((heat) => {
-      heat.racers.forEach((m, idx) => {
-        const teamName =
-          m.teamName ||
-          teams.find((t) => t.members.some((tm) => tm.driverId === m.driverId))
-            ?.name ||
-          ''
-        const trackId = buildMemberTrackDriverId(m, idx)
-        lines.push(
-          `QUALY ${heat.batchNo},${idx + 1},"${m.firstName || m.displayName}","${m.surname || ''}","${m.driverNumber || idx + 1}","${teamName}","${trackId}"`
-        )
-      })
-    })
-    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], {
-      type: 'text/csv;charset=utf-8;',
-    })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${league.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_qualy_heats.csv`
-    a.click()
-    URL.revokeObjectURL(url)
-  }
-
-  const handleExportFinalsGridCsv = () => {
-    if (finalsSplitGroups.length === 0) return
-    const header =
-      'Final,Grid Pos,Qualy Pos,Driver,Number,Best Qualy Lap,Driver ID'
-    const lines: string[] = [header]
-    finalsSplitGroups.forEach((grp) => {
-      grp.entries.forEach((e) => {
-        const memberObj = members.find((m) => m.driverId === e.driverId)
-        const trackId = memberObj
-          ? buildMemberTrackDriverId(memberObj, e.gridPosInFinal - 1)
-          : `${e.displayName} - ${e.driverNumber || e.gridPosInFinal}`
-        lines.push(
-          `FINAL ${grp.letter},${e.gridPosInFinal},${e.splitPos},"${e.displayName}","${e.driverNumber || ''}","${formatMsToLapText(e.bestLapMs)}","${trackId}"`
-        )
-      })
-    })
-    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], {
-      type: 'text/csv;charset=utf-8;',
-    })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${league.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_finals_grid.csv`
-    a.click()
-    URL.revokeObjectURL(url)
-  }
-
-  // Handle SpeedHive CSV File Selection (supports selecting 1 or multiple CSV files at once!)
   const handleCsvFileSelected = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
@@ -330,7 +531,6 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
     e.target.value = ''
   }
 
-  // Handle Printed Timing Sheet Photo Selection (Camera / Image)
   const handlePhotoFileSelected = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
@@ -405,7 +605,7 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
             return
           }
         } catch {
-          // Fall back to interactive verification rows below
+          // Fall back to manual photo-assisted verification below
         }
         setIsScanningPhoto(false)
       }
@@ -503,10 +703,9 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
     setParsedRows((prev) => prev.filter((r) => r.rowId !== rowId))
   }
 
-  // Publish Validated Results to Supabase (automatically assigns & sorts per racer!)
   const handleConfirmUploadResult = async () => {
     if (!selectedEvent) {
-      setErrorMsg('Please select or schedule a race date first.')
+      setErrorMsg('Please select a scheduled race first.')
       return
     }
     if (parsedRows.length === 0) {
@@ -527,8 +726,8 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
         eventId: selectedEvent.id,
         kind: kindToUpload,
         batchNo: kindToUpload === 'QUALI' ? 1 : null,
-        finalLetter: null, // Auto-detected per driver from Combined Qualy rank in SQL!
-        maxKarts: parsedMaxKarts,
+        finalLetter: null,
+        maxKarts: parsedAvailableKarts,
         rows: sortedRows.map((r, idx) => {
           const matchedMember = members.find(
             (m) => m.driverId === r.matchedDriverId
@@ -570,7 +769,7 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
       await onResultsPublished()
 
       setSuccessMsg(
-        `${uploadMode} results (${sortedRows.length} drivers) automatically sorted & uploaded to the database!`
+        `${uploadMode === 'QUALY' ? 'Qualification' : 'Race'} results (${sortedRows.length} drivers) uploaded to the database!`
       )
       setParsedRows([])
       setParseWarnings([])
@@ -587,225 +786,713 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
     }
   }
 
-  return (
-    <div className="flex flex-col flex-1 w-full">
-      <TrackDayHeader
-        sectionTitle={league.name}
-        sectionSubtitle="UPLOAD RACE RESULTS"
-        onBack={onBack}
-        onBellClick={onBellClick}
-        unreadNotificationsCount={unreadNotificationsCount}
-      />
+  const selectedEventFormattedDate = selectedEvent?.eventDate
+    ? selectedEvent.eventDate.split('-').reverse().join('.')
+    : 'TBA'
 
-      <div className="mx-5 flex-1 bg-[#1C2228] border-2 border-[#2A323B] rounded-3xl p-4 flex flex-col justify-between gap-3.5 shadow-2xl">
-        <div className="flex flex-col gap-3">
-          {/* Top Title */}
-          <h2 className="font-display font-extrabold text-xl tracking-wider text-[#FF6B00] uppercase text-center">
-            UPLOAD RACE RESULTS
-          </h2>
+  // Distinct Qualy letters present in the current randomized order (A, B, C...)
+  const qualyGroupLetters = Array.from(
+    new Set(qualySlots.map((s) => s.qualyLetter))
+  )
 
-          {/* 1. RACE / QUALY MODE SELECTOR PILLS (Matching Wireframe — Only 2 choices!) */}
-          <div className="grid grid-cols-2 gap-3">
+  const filteredQualySlots =
+    qualyGroupFilter === 'ALL'
+      ? qualySlots
+      : qualySlots.filter((s) => s.qualyLetter === qualyGroupFilter)
+
+  // Distinct accent pill style per Qualy letter so A, B, C... are visually unmistakable
+  const getQualyBadgeClass = (letter: string) => {
+    const idx = letter.charCodeAt(0) - 65
+    const palette = [
+      'bg-[#FF6B00]/15 border-[#FF6B00]/60 text-[#FF6B00]',
+      'bg-[#38BDF8]/15 border-[#38BDF8]/60 text-[#38BDF8]',
+      'bg-[#22C55E]/15 border-[#22C55E]/60 text-[#22C55E]',
+      'bg-[#EAB308]/15 border-[#EAB308]/60 text-[#EAB308]',
+      'bg-[#A855F7]/15 border-[#A855F7]/60 text-[#A855F7]',
+      'bg-[#EC4899]/15 border-[#EC4899]/60 text-[#EC4899]',
+    ]
+    return palette[Math.abs(idx) % palette.length]
+  }
+
+  // =========================================================================
+  // STEP 1: SELECT RACE (Choose the Scheduled Race Card)
+  // =========================================================================
+  if (step === 'select-race') {
+    return (
+      <div className="flex flex-col flex-1 w-full">
+        <TrackDayHeader
+          sectionTitle="UPLOAD RACE RESULTS"
+          sectionSubtitle={league.name}
+          onBack={onBack}
+          onBellClick={onBellClick}
+          unreadNotificationsCount={unreadNotificationsCount}
+        />
+
+        <div className="px-5 flex-1 flex flex-col gap-3.5 overflow-y-auto pb-2">
+          {/* SELECT RACE Pill Banner */}
+          <div className="w-full bg-[#1C2228] border border-[#2A323B] rounded-full h-11 px-5 flex items-center justify-center shadow-md">
+            <span className="font-display font-extrabold text-base tracking-widest text-[#FF6B00] uppercase">
+              SELECT RACE
+            </span>
+          </div>
+
+          {events.length === 0 ? (
+            <div className="flex-1 bg-[#1C2228] border border-[#2A323B] rounded-3xl p-6 flex flex-col items-center justify-center text-center shadow-lg">
+              <Flag className="w-10 h-10 text-[#FF6B00] mb-3" />
+              <h2 className="font-display font-extrabold text-xl tracking-wider text-white uppercase mb-1">
+                NO SCHEDULED RACES
+              </h2>
+              <p className="text-xs text-[#8A99AD] max-w-xs mb-5">
+                Schedule a race first so you can randomize qualification and upload race results to it.
+              </p>
+              <button
+                type="button"
+                onClick={onScheduleNewRace}
+                className="px-6 py-2.5 rounded-full bg-[#FF6B00] hover:bg-[#ff7b1a] text-black font-display font-extrabold text-sm tracking-wider uppercase shadow-lg shadow-[#FF6B00]/20 transition cursor-pointer"
+              >
+                + SCHEDULE RACE NOW
+              </button>
+            </div>
+          ) : (
+            events.map((ev, idx) => {
+              const fmtDate = ev.eventDate
+                ? ev.eventDate.split('-').reverse().join('.')
+                : 'TBA'
+              const raceTrack =
+                findKartingTrack(ev.trackSlug) ||
+                findKartingTrack(ev.location) ||
+                findKartingTrack(ev.name)
+              const raceConfig = (ev.trackConfig || 'A').toUpperCase()
+              const trackLabel = raceTrack
+                ? raceTrack.name
+                : ev.location || ev.name
+              const storedQualy = readStoredQualy(league.id, ev.id)
+              const isLockedLocally = Boolean(storedQualy?.locked)
+
+              return (
+                <button
+                  key={ev.id}
+                  type="button"
+                  onClick={() => handleSelectRaceCard(ev)}
+                  className="group w-full bg-[#1C2228] hover:bg-[#222930] border border-[#2A323B] hover:border-[#FF6B00]/70 active:scale-[0.99] transition-all rounded-3xl p-4 flex flex-col gap-3 text-left shadow-lg cursor-pointer"
+                >
+                  {/* Race Title & Date Bar */}
+                  <div className="w-full bg-[#2A323B]/80 border border-[#36414D] rounded-2xl py-2 px-4 flex flex-col items-center justify-center text-center">
+                    <span className="text-[10px] font-extrabold uppercase tracking-widest text-[#8A99AD]">
+                      SCHEDULED RACE #{idx + 1}
+                    </span>
+                    <span className="font-display font-extrabold text-lg tracking-wider text-[#FF6B00] uppercase leading-tight">
+                      {ev.name}
+                    </span>
+                    <span className="font-display font-extrabold text-xs tracking-wider text-white/90 leading-tight mt-0.5">
+                      {fmtDate}
+                      {ev.eventTime ? ` · ${ev.eventTime}` : ''}
+                      {` · CONFIG ${raceConfig}`}
+                    </span>
+                  </div>
+
+                  {/* Animated Track SVG Preview */}
+                  <div className="w-full h-28 bg-[#111519] border border-[#2A323B] rounded-2xl p-2 flex items-center justify-center overflow-hidden shadow-inner">
+                    <img
+                      src={getTrackSvgUrl(raceTrack, raceConfig)}
+                      alt={`${trackLabel} Configuration ${raceConfig}`}
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+
+                  {/* Card Footer: Track Name + Qualy Lock Status + Arrow */}
+                  <div className="flex items-center justify-between px-1 gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                      <span className="text-[11px] font-bold text-[#8A99AD] truncate">
+                        {trackLabel}
+                      </span>
+                      {isLockedLocally && (
+                        <span className="text-[9px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-[#22C55E]/15 border border-[#22C55E]/50 text-[#22C55E] flex items-center gap-1 shrink-0">
+                          <Lock className="w-2.5 h-2.5" />
+                          QUALY LOCKED
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs font-display font-extrabold uppercase tracking-wider text-[#FF6B00] flex items-center gap-0.5 shrink-0">
+                      SELECT
+                      <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                    </span>
+                  </div>
+                </button>
+              )
+            })
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  // =========================================================================
+  // STEP 2: CHOOSE SESSION TYPE (`RACE` OR `QUALIFICATION`)
+  // =========================================================================
+  if (step === 'select-session' && selectedEvent) {
+    const qualyUploadedCount = eventUploadState.combinedQuali.length
+
+    return (
+      <div className="flex flex-col flex-1 w-full">
+        <TrackDayHeader
+          sectionTitle="UPLOAD RACE RESULTS"
+          sectionSubtitle={`${selectedEvent.name} · ${selectedEventFormattedDate}`}
+          onBack={() => setStep('select-race')}
+          onBellClick={onBellClick}
+          unreadNotificationsCount={unreadNotificationsCount}
+        />
+
+        <div className="px-5 flex-1 flex flex-col justify-between gap-4 pb-2">
+          {/* Context Strip */}
+          <div className="w-full bg-[#1C2228] border border-[#2A323B] rounded-2xl px-4 py-2.5 flex items-center justify-between">
+            <div className="flex flex-col min-w-0">
+              <span className="text-[10px] font-extrabold uppercase tracking-widest text-[#8A99AD]">
+                SELECTED RACE
+              </span>
+              <span className="font-display font-extrabold text-base tracking-wider text-white uppercase truncate">
+                {selectedEvent.name}
+              </span>
+            </div>
+            <span className="text-[11px] font-display font-extrabold uppercase tracking-wider px-3 py-1 rounded-full bg-[#14191E] border border-[#FF6B00]/50 text-[#FF6B00] shrink-0">
+              {selectedEventFormattedDate}
+            </span>
+          </div>
+
+          {/* Two Big Stacked Cards Matching Wireframe: RACE & QUALIFICATION */}
+          <div className="flex-1 flex flex-col gap-4">
+            {/* 1. RACE CARD */}
             <button
               type="button"
               onClick={() => {
                 setUploadMode('RACE')
                 setErrorMsg('')
                 setSuccessMsg('')
-                if (parsedRows.length > 0) {
-                  setParsedRows((prev) => sortAndMergeRows(prev, 'RACE'))
-                }
+                setParsedRows([])
+                setParseWarnings([])
+                setUploadedFileNames([])
+                setPhotoPreviewUrl(null)
+                setStep('upload-data')
               }}
-              className={`h-11 rounded-full font-display font-extrabold text-base tracking-wider uppercase transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                uploadMode === 'RACE'
-                  ? 'bg-[#FF6B00] text-black border-2 border-white shadow-lg shadow-[#FF6B00]/25'
-                  : 'bg-[#14191E] hover:bg-[#192026] text-[#FF6B00] border border-[#2A323B]'
-              }`}
+              className="group w-full flex-1 min-h-[180px] bg-[#1C2228] hover:bg-[#222930] border-2 border-[#2A323B] hover:border-[#FF6B00]/80 active:scale-[0.99] transition-all rounded-3xl p-6 flex flex-col items-center justify-center text-center gap-2 shadow-xl cursor-pointer relative"
             >
-              <Flag className="w-4 h-4" />
-              <span>RACE</span>
+              <div className="w-14 h-14 rounded-2xl bg-[#14191E] border border-[#2A323B] group-hover:border-[#FF6B00]/60 flex items-center justify-center text-[#FF6B00] mb-1">
+                <Flag className="w-7 h-7" />
+              </div>
+              <span className="font-display font-extrabold text-3xl tracking-wider text-[#FF6B00] uppercase">
+                RACE
+              </span>
+              <span className="text-xs text-[#8A99AD] max-w-[230px]">
+                Upload Final A / B / C race results & view alphabetical Finals grid
+              </span>
+              {finalsSplitGroups.length > 0 && (
+                <span className="mt-1 text-[10px] font-extrabold uppercase tracking-wider px-3 py-0.5 rounded-full bg-[#38BDF8]/15 border border-[#38BDF8]/40 text-[#38BDF8]">
+                  Finals A–
+                  {finalsSplitGroups[finalsSplitGroups.length - 1].letter} Ready
+                  ({qualyUploadedCount} Qualy Drivers)
+                </span>
+              )}
             </button>
 
+            {/* 2. QUALIFICATION CARD */}
             <button
               type="button"
               onClick={() => {
                 setUploadMode('QUALY')
                 setErrorMsg('')
                 setSuccessMsg('')
-                if (parsedRows.length > 0) {
-                  setParsedRows((prev) => sortAndMergeRows(prev, 'QUALY'))
-                }
+                setQualyStatusMsg('')
+                setConfirmUnlocking(false)
+                setStep('qualy-randomizer')
               }}
-              className={`h-11 rounded-full font-display font-extrabold text-base tracking-wider uppercase transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                uploadMode === 'QUALY'
-                  ? 'bg-[#FF6B00] text-black border-2 border-white shadow-lg shadow-[#FF6B00]/25'
-                  : 'bg-[#14191E] hover:bg-[#192026] text-[#FF6B00] border border-[#2A323B]'
-              }`}
+              className="group w-full flex-1 min-h-[180px] bg-[#1C2228] hover:bg-[#222930] border-2 border-[#2A323B] hover:border-[#FF6B00]/80 active:scale-[0.99] transition-all rounded-3xl p-6 flex flex-col items-center justify-center text-center gap-2 shadow-xl cursor-pointer relative"
             >
-              <Sparkles className="w-4 h-4" />
-              <span>QUALY</span>
+              <div className="w-14 h-14 rounded-2xl bg-[#14191E] border border-[#2A323B] group-hover:border-[#38BDF8]/60 flex items-center justify-center text-[#38BDF8] mb-1">
+                <Shuffle className="w-7 h-7" />
+              </div>
+              <span className="font-display font-extrabold text-3xl tracking-wider text-[#FF6B00] uppercase">
+                QUALIFICATION
+              </span>
+              <span className="text-xs text-[#8A99AD] max-w-[240px]">
+                Create & lock randomized Qualy groups (A, B, C...), export order & upload results
+              </span>
+
+              <div className="flex items-center gap-2 mt-1 flex-wrap justify-center">
+                {isQualyLocked && qualySlots.length > 0 && (
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider px-3 py-0.5 rounded-full bg-[#22C55E]/15 border border-[#22C55E]/50 text-[#22C55E] flex items-center gap-1">
+                    <Lock className="w-3 h-3" />
+                    LOCKED ({qualySlots.length} Drivers · Qualy{' '}
+                    {qualyGroupLetters[0]}
+                    {qualyGroupLetters.length > 1
+                      ? `–${qualyGroupLetters[qualyGroupLetters.length - 1]}`
+                      : ''}
+                    )
+                  </span>
+                )}
+                {qualyUploadedCount > 0 && (
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider px-3 py-0.5 rounded-full bg-[#FF6B00]/15 border border-[#FF6B00]/40 text-[#FF6B00]">
+                    {qualyUploadedCount} Qualy Results Uploaded
+                  </span>
+                )}
+              </div>
             </button>
           </div>
+        </div>
+      </div>
+    )
+  }
 
-          {/* 2. DATE (SCHEDULED RACE PICKER PILL) */}
-          <div className="relative w-full">
-            {events.length === 0 ? (
-              <button
-                type="button"
-                onClick={onScheduleNewRace}
-                className="w-full bg-[#14191E] hover:bg-[#192026] border border-[#FF6B00]/60 rounded-full h-11 px-5 flex items-center justify-center gap-2 text-[#FF6B00] font-display font-extrabold text-sm tracking-wider uppercase cursor-pointer"
-              >
-                + SCHEDULE A RACE FIRST
-              </button>
-            ) : (
-              <>
+  // =========================================================================
+  // STEP 3: QUALIFICATION RANDOMIZER (Counts, Randomize, Lock, Export, Upload)
+  // =========================================================================
+  if (step === 'qualy-randomizer' && selectedEvent) {
+    return (
+      <div className="flex flex-col flex-1 w-full">
+        <TrackDayHeader
+          sectionTitle="UPLOAD RACE RESULTS"
+          sectionSubtitle={`${selectedEvent.name} · QUALIFICATION`}
+          onBack={() => setStep('select-session')}
+          onBellClick={onBellClick}
+          unreadNotificationsCount={unreadNotificationsCount}
+        />
+
+        <div className="px-5 flex-1 flex flex-col justify-between gap-3 pb-2">
+          <div className="flex flex-col gap-2.5">
+            {/* 1. INSERT PARTICIPANT COUNT PILL (Matching Wireframe) */}
+            <div
+              className={`w-full bg-[#1C2228] border rounded-full h-11 px-4 flex items-center justify-between gap-2 shadow-md transition ${
+                isQualyLocked
+                  ? 'border-[#2A323B]/60 opacity-75'
+                  : 'border-[#2A323B] focus-within:border-[#FF6B00]'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Users className="w-4 h-4 text-[#FF6B00] shrink-0" />
+                <span className="font-display font-extrabold text-sm tracking-wider text-[#FF6B00] uppercase truncate">
+                  INSERT PARTICIPANT COUNT
+                </span>
+              </div>
+              <input
+                type="number"
+                min={1}
+                disabled={isQualyLocked}
+                value={participantCountInput}
+                onChange={(e) => setParticipantCountInput(e.target.value)}
+                className="w-20 bg-[#14191E] border border-[#2A323B] rounded-full h-7 text-center font-display font-extrabold text-sm text-white focus:outline-none focus:border-[#FF6B00] disabled:cursor-not-allowed disabled:opacity-60"
+              />
+            </div>
+
+            {/* 2. INSERT AVAILABLE KART COUNT PILL (Matching Wireframe) */}
+            <div
+              className={`w-full bg-[#1C2228] border rounded-full h-11 px-4 flex items-center justify-between gap-2 shadow-md transition ${
+                isQualyLocked
+                  ? 'border-[#2A323B]/60 opacity-75'
+                  : 'border-[#2A323B] focus-within:border-[#FF6B00]'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Car className="w-4 h-4 text-[#38BDF8] shrink-0" />
+                <span className="font-display font-extrabold text-sm tracking-wider text-[#FF6B00] uppercase truncate">
+                  INSERT AVAILABLE KART COUNT
+                </span>
+              </div>
+              <input
+                type="number"
+                min={1}
+                disabled={isQualyLocked}
+                value={availableKartCountInput}
+                onChange={(e) => setAvailableKartCountInput(e.target.value)}
+                className="w-20 bg-[#14191E] border border-[#2A323B] rounded-full h-7 text-center font-display font-extrabold text-sm text-white focus:outline-none focus:border-[#FF6B00] disabled:cursor-not-allowed disabled:opacity-60"
+              />
+            </div>
+
+            {/* Optional Racer Attendance Picker (only while unlocked and league has members) */}
+            {!isQualyLocked && members.length > 0 && (
+              <div className="w-full">
                 <button
                   type="button"
-                  onClick={() => setIsDateDropdownOpen((o) => !o)}
-                  className="w-full bg-[#14191E] hover:bg-[#192026] border border-[#2A323B] focus:border-[#FF6B00] rounded-full h-11 px-5 flex items-center justify-between gap-2 shadow-inner cursor-pointer"
+                  onClick={() => setShowRacerSelector((o) => !o)}
+                  className="w-full bg-[#1C2228]/70 hover:bg-[#1C2228] border border-[#2A323B] rounded-full h-8 px-4 flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-[#8A99AD] hover:text-white transition cursor-pointer"
                 >
-                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8A99AD] shrink-0">
-                    DATE:
-                  </span>
-                  <span className="font-display font-extrabold text-sm sm:text-base tracking-wider text-[#FF6B00] uppercase truncate">
-                    {selectedEvent
-                      ? `${selectedEvent.eventDate
-                          .split('-')
-                          .reverse()
-                          .join('.')} · ${selectedEvent.name}`
-                      : 'SELECT SCHEDULED RACE'}
+                  <span>
+                    Participating League Racers (
+                    {selectedMemberIdsForQualy.length}/{members.length} selected
+                    {parsedParticipantCount > selectedMemberIdsForQualy.length
+                      ? ` + ${parsedParticipantCount - selectedMemberIdsForQualy.length} Guest`
+                      : ''}
+                    )
                   </span>
                   <ChevronDown
-                    className={`w-4 h-4 text-[#FF6B00] shrink-0 transition-transform ${
-                      isDateDropdownOpen ? 'rotate-180' : ''
+                    className={`w-3.5 h-3.5 text-[#38BDF8] transition-transform ${
+                      showRacerSelector ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
 
-                {isDateDropdownOpen && (
-                  <div className="mt-1.5 w-full bg-[#14191E] border-2 border-[#FF6B00]/70 rounded-2xl p-2 shadow-2xl z-30 flex flex-col gap-1.5 max-h-48 overflow-y-auto">
-                    {events.map((ev) => {
-                      const isSel = ev.id === selectedEvent?.id
-                      const fmtDate = ev.eventDate
-                        ? ev.eventDate.split('-').reverse().join('.')
-                        : 'TBA'
+                {showRacerSelector && (
+                  <div className="mt-1.5 bg-[#1C2228] border border-[#2A323B] rounded-2xl p-2.5 flex flex-col gap-1.5 max-h-40 overflow-y-auto shadow-lg">
+                    <div className="flex items-center justify-between pb-1 border-b border-[#2A323B]">
+                      <span className="text-[10px] font-bold uppercase text-[#8A99AD]">
+                        Tap racers attending this race:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allIds = members.map((m) => m.driverId)
+                          setSelectedMemberIdsForQualy(allIds)
+                          setParticipantCountInput(String(allIds.length))
+                        }}
+                        className="text-[10px] font-extrabold uppercase text-[#38BDF8] hover:underline cursor-pointer"
+                      >
+                        Select All
+                      </button>
+                    </div>
+                    {members.map((m, mIdx) => {
+                      const isChecked = selectedMemberIdsForQualy.includes(
+                        m.driverId
+                      )
                       return (
                         <button
-                          key={ev.id}
+                          key={m.driverId}
                           type="button"
                           onClick={() => {
-                            setSelectedEventId(ev.id)
-                            setIsDateDropdownOpen(false)
+                            const nextIds = isChecked
+                              ? selectedMemberIdsForQualy.filter(
+                                  (id) => id !== m.driverId
+                                )
+                              : [...selectedMemberIdsForQualy, m.driverId]
+                            setSelectedMemberIdsForQualy(nextIds)
+                            if (nextIds.length > 0) {
+                              setParticipantCountInput(String(nextIds.length))
+                            }
                           }}
-                          className={`w-full text-left rounded-xl px-3.5 py-2 border transition cursor-pointer flex items-center justify-between ${
-                            isSel
-                              ? 'bg-[#FF6B00]/15 border-[#FF6B00] text-white'
-                              : 'bg-[#1C2228] hover:bg-[#242C35] border-[#2A323B] text-white'
+                          className={`w-full rounded-full px-3 py-1.5 flex items-center justify-between text-xs font-display font-bold uppercase tracking-wider transition cursor-pointer ${
+                            isChecked
+                              ? 'bg-[#FF6B00]/15 border border-[#FF6B00]/60 text-white'
+                              : 'bg-[#14191E] border border-[#2A323B] text-[#8A99AD]'
                           }`}
                         >
-                          <div className="flex flex-col min-w-0">
-                            <span className="font-display font-extrabold text-sm tracking-wider text-[#FF6B00] uppercase truncate">
-                              {ev.name}
-                            </span>
-                            <span className="text-[10px] text-[#8A99AD]">
-                              {fmtDate} · {ev.location} · CONFIG{' '}
-                              {ev.trackConfig || 'A'}
-                            </span>
-                          </div>
-                          {isSel && (
-                            <Check className="w-4 h-4 text-[#FF6B00] shrink-0" />
-                          )}
+                          <span className="truncate">
+                            {buildMemberTrackDriverId(m, mIdx)}
+                          </span>
+                          <span
+                            className={`w-4 h-4 rounded flex items-center justify-center shrink-0 ${
+                              isChecked
+                                ? 'bg-[#FF6B00] text-black'
+                                : 'border border-[#8A99AD]'
+                            }`}
+                          >
+                            {isChecked && (
+                              <Check className="w-3 h-3 stroke-[3.5]" />
+                            )}
+                          </span>
                         </button>
                       )
                     })}
                   </div>
                 )}
-              </>
+              </div>
             )}
-          </div>
 
-          {/* 3. RACER COUNT PILL (No upper cap!) */}
-          <div className="w-full bg-[#14191E] border border-[#2A323B] focus-within:border-[#FF6B00] rounded-full h-11 px-5 flex items-center justify-between gap-2 shadow-inner">
-            <div className="flex items-center gap-2">
-              <Users className="w-4 h-4 text-[#FF6B00] shrink-0" />
-              <span className="font-display font-extrabold text-sm tracking-wider text-[#FF6B00] uppercase">
-                RACER COUNT (KARTS PER HEAT)
-              </span>
-            </div>
-            <input
-              type="number"
-              min={1}
-              value={maxKartsPerHeat}
-              onChange={(e) => setMaxKartsPerHeat(e.target.value)}
-              className="w-20 bg-[#1C2228] border border-[#2A323B] rounded-full h-7 text-center font-display font-extrabold text-sm text-white focus:outline-none focus:border-[#FF6B00]"
-            />
-          </div>
+            {/* 3. QUALIFICATION RANDOMIZER BOX (Matching Wireframe) */}
+            <div
+              className={`w-full bg-[#1C2228] border-2 rounded-3xl p-4 flex flex-col gap-3 shadow-xl transition ${
+                isQualyLocked
+                  ? 'border-[#22C55E]/70'
+                  : 'border-[#2A323B]'
+              }`}
+            >
+              {/* Header + Lock Badge */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-col">
+                  <span className="font-display font-extrabold text-lg tracking-wider text-[#FF6B00] uppercase leading-tight">
+                    QUALIFICATION RANDOMIZER
+                  </span>
+                  <span className="text-[10px] font-bold text-[#8A99AD] uppercase tracking-wider">
+                    {parsedParticipantCount} Participants ·{' '}
+                    {parsedAvailableKarts} Karts → {expectedQualyHeatCount}{' '}
+                    Equal Qualy {expectedQualyHeatCount === 1 ? 'Heat' : 'Heats'}
+                  </span>
+                </div>
 
-          {/* 4. OPTIONAL HELPER BAR: QUALY RANDOMIZER OR FINALS A-Z GRID PREVIEW */}
-          {uploadMode === 'QUALY' ? (
-            <div className="w-full flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={handleRunQualyRandomizer}
-                className="w-full bg-[#14191E] hover:bg-[#192026] border border-[#38BDF8]/50 rounded-full h-9 px-4 flex items-center justify-center gap-1.5 text-[11px] font-display font-extrabold uppercase tracking-wider text-[#38BDF8] cursor-pointer transition"
-              >
-                <Shuffle className="w-3.5 h-3.5" />
-                <span>
-                  QUALY RANDOMIZER ({members.length} Racers →{' '}
-                  {Math.max(1, Math.ceil(members.length / parsedMaxKarts))}{' '}
-                  Equal Qualy Heats)
-                </span>
-              </button>
+                {isQualyLocked ? (
+                  <span className="px-2.5 py-1 rounded-full bg-[#22C55E]/15 border border-[#22C55E]/60 text-[#22C55E] text-[10px] font-extrabold uppercase tracking-wider flex items-center gap-1 shrink-0">
+                    <Lock className="w-3 h-3" />
+                    LOCKED
+                  </span>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-full bg-[#14191E] border border-[#2A323B] text-[#8A99AD] text-[10px] font-extrabold uppercase tracking-wider flex items-center gap-1 shrink-0">
+                    <Unlock className="w-3 h-3" />
+                    OPEN
+                  </span>
+                )}
+              </div>
 
-              {showQualyRandomizer && randomizedHeats.length > 0 && (
-                <div className="bg-[#14191E] border border-[#38BDF8]/50 rounded-2xl p-3 flex flex-col gap-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-display font-extrabold text-xs tracking-wider text-[#38BDF8] uppercase">
-                      {randomizedHeats.length} QUALY RACES ({members.length}{' '}
-                      Racers · Max {parsedMaxKarts} Karts)
+              {/* Randomize & Lock Controls */}
+              {!isQualyLocked ? (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleRandomizeQualification}
+                    className="h-10 rounded-full bg-[#FF6B00] hover:bg-[#ff7b1a] active:scale-[0.98] text-black font-display font-extrabold text-sm tracking-wider uppercase flex items-center justify-center gap-1.5 shadow-md shadow-[#FF6B00]/20 transition cursor-pointer"
+                  >
+                    <Shuffle className="w-4 h-4 stroke-[2.5]" />
+                    <span>
+                      {qualySlots.length > 0 ? 'RE-SHUFFLE' : 'RANDOMIZE'}
                     </span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={handleRunQualyRandomizer}
-                        className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-[#1C2228] border border-[#2A323B] text-[#FF6B00] cursor-pointer"
-                      >
-                        Re-Shuffle
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleExportQualyHeatsCsv}
-                        className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-[#38BDF8] text-black flex items-center gap-1 cursor-pointer"
-                      >
-                        <Download className="w-2.5 h-2.5" />
-                        CSV
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowQualyRandomizer(false)}
-                        className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-[#1C2228] text-[#8A99AD] cursor-pointer"
-                      >
-                        Hide
-                      </button>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={qualySlots.length === 0}
+                    onClick={handleLockQualification}
+                    className="h-10 rounded-full bg-[#14191E] hover:bg-[#222930] border-2 border-[#22C55E]/70 hover:border-[#22C55E] active:scale-[0.98] text-[#22C55E] font-display font-extrabold text-sm tracking-wider uppercase flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Lock className="w-4 h-4" />
+                    <span>LOCK QUALY</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="w-full bg-[#14191E] border border-[#22C55E]/50 rounded-2xl p-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Lock className="w-4 h-4 text-[#22C55E] shrink-0" />
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#22C55E]">
+                        Order Locked & Protected
+                      </span>
+                      {qualyLockedAt && (
+                        <span className="text-[10px] text-[#8A99AD] truncate">
+                          Saved at{' '}
+                          {new Date(qualyLockedAt).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      )}
                     </div>
                   </div>
 
+                  {confirmUnlocking ? (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmUnlocking(false)}
+                        className="px-2.5 py-1 rounded-full bg-[#1C2228] border border-[#2A323B] text-[10px] font-extrabold uppercase text-[#8A99AD] cursor-pointer"
+                      >
+                        Keep
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleConfirmUnlockQualification}
+                        className="px-2.5 py-1 rounded-full bg-[#EF4444] text-white text-[10px] font-extrabold uppercase cursor-pointer"
+                      >
+                        Confirm Unlock
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmUnlocking(true)}
+                      className="px-3 py-1 rounded-full bg-[#1C2228] hover:bg-[#252D35] border border-[#2A323B] hover:border-red-400/60 text-[10px] font-extrabold uppercase tracking-wider text-[#8A99AD] hover:text-red-400 flex items-center gap-1 shrink-0 transition cursor-pointer"
+                    >
+                      <Unlock className="w-3 h-3" />
+                      Unlock
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Qualy Group Filter Pills (ALL | QUALY A | QUALY B | ...) */}
+              {qualyGroupLetters.length > 1 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setQualyGroupFilter('ALL')}
+                    className={`px-3 py-1 rounded-full font-display font-extrabold text-[11px] tracking-wider uppercase shrink-0 transition cursor-pointer ${
+                      qualyGroupFilter === 'ALL'
+                        ? 'bg-[#FF6B00] text-black'
+                        : 'bg-[#14191E] text-[#8A99AD] border border-[#2A323B] hover:text-white'
+                    }`}
+                  >
+                    ALL ({qualySlots.length})
+                  </button>
+                  {qualyGroupLetters.map((letter) => {
+                    const countInGroup = qualySlots.filter(
+                      (s) => s.qualyLetter === letter
+                    ).length
+                    const isActive = qualyGroupFilter === letter
+                    return (
+                      <button
+                        key={letter}
+                        type="button"
+                        onClick={() => setQualyGroupFilter(letter)}
+                        className={`px-3 py-1 rounded-full font-display font-extrabold text-[11px] tracking-wider uppercase shrink-0 transition cursor-pointer ${
+                          isActive
+                            ? 'bg-[#FF6B00] text-black'
+                            : 'bg-[#14191E] text-white border border-[#2A323B] hover:border-[#FF6B00]/50'
+                        }`}
+                      >
+                        QUALY {letter} ({countInGroup})
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
+              {/* Inner Framed Scrollable Driver List (Matching "Driver name - Qualy A" Wireframe) */}
+              <div className="w-full bg-[#14191E]/85 border-2 border-[#2A323B] rounded-2xl p-3 flex flex-col gap-2 max-h-64 overflow-y-auto">
+                {filteredQualySlots.length === 0 ? (
+                  <div className="py-8 flex flex-col items-center justify-center text-center gap-1.5">
+                    <Shuffle className="w-8 h-8 text-[#8A99AD]/60" />
+                    <p className="font-display font-extrabold text-sm tracking-wider text-white uppercase">
+                      TAP RANDOMIZE TO GENERATE QUALY ORDER
+                    </p>
+                    <p className="text-[11px] text-[#8A99AD] max-w-[230px]">
+                      Drivers will be randomly distributed into equal heats (Qualy A, B, C...) based on your available kart count.
+                    </p>
+                  </div>
+                ) : (
+                  filteredQualySlots.map((slot) => (
+                    <div
+                      key={slot.slotId}
+                      className="w-full bg-[#1C2228] border border-[#2A323B] rounded-full min-h-[2.6rem] py-1.5 px-4 flex items-center justify-between gap-2 shadow-sm"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[10px] font-mono font-bold text-[#8A99AD] shrink-0">
+                          #{slot.gridPos}
+                        </span>
+                        <span className="font-display font-extrabold text-sm sm:text-base tracking-wider text-white uppercase truncate">
+                          {slot.displayName}
+                          <span className="text-[#8A99AD] font-normal text-xs ml-1.5">
+                            ({slot.trackDriverId})
+                          </span>
+                        </span>
+                      </div>
+                      <span
+                        className={`text-[11px] font-display font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full border shrink-0 ${getQualyBadgeClass(
+                          slot.qualyLetter
+                        )}`}
+                      >
+                        QUALY {slot.qualyLetter}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {qualyStatusMsg && (
+                <div className="flex items-center gap-2 bg-[#38BDF8]/10 border border-[#38BDF8]/40 rounded-2xl p-2.5 text-[11px] text-[#38BDF8] font-semibold">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{qualyStatusMsg}</span>
+                </div>
+              )}
+
+              {/* EXPORT QUALIFICATION ORDER Button inside the box (Matching Wireframe) */}
+              <button
+                type="button"
+                disabled={qualySlots.length === 0}
+                onClick={handleExportQualificationOrderCsv}
+                className="w-full rounded-full h-11 px-5 bg-[#14191E] hover:bg-[#192026] border-2 border-[#FF6B00] active:scale-[0.99] transition-all flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Download className="w-4 h-4 text-[#FF6B00]" />
+                <span className="font-display font-extrabold text-sm sm:text-base tracking-wider text-[#FF6B00] uppercase">
+                  EXPORT QUALIFICATION ORDER
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* 4. UPLOAD RESULTS Button below the box (Matching Wireframe -> advances to Step 4) */}
+          <button
+            type="button"
+            onClick={() => {
+              setUploadMode('QUALY')
+              setErrorMsg('')
+              setSuccessMsg('')
+              setStep('upload-data')
+            }}
+            className="w-full rounded-full h-12 px-6 bg-[#FF6B00] hover:bg-[#ff7b1a] active:scale-[0.99] transition-all flex items-center justify-center gap-2 shadow-lg shadow-[#FF6B00]/25 cursor-pointer mt-1"
+          >
+            <Upload className="w-4 h-4 text-black stroke-[2.5]" />
+            <span className="font-display font-extrabold text-base tracking-wider text-black uppercase">
+              UPLOAD RESULTS
+            </span>
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  // =========================================================================
+  // STEP 4: DATA UPLOAD SCREEN (`ADD CSV`, `DOWNLOAD CSV FOR DATA UPLOAD`, Validation)
+  // =========================================================================
+  return (
+    <div className="flex flex-col flex-1 w-full">
+      <TrackDayHeader
+        sectionTitle="UPLOAD RACE RESULTS"
+        sectionSubtitle={`${selectedEvent?.name || league.name} · ${
+          uploadMode === 'QUALY' ? 'QUALIFICATION' : 'RACE'
+        }`}
+        onBack={() =>
+          setStep(uploadMode === 'QUALY' ? 'qualy-randomizer' : 'select-session')
+        }
+        onBellClick={onBellClick}
+        unreadNotificationsCount={unreadNotificationsCount}
+      />
+
+      <div className="mx-5 flex-1 bg-[#1C2228] border-2 border-[#2A323B] rounded-3xl p-4 flex flex-col justify-between gap-3.5 shadow-2xl">
+        <div className="flex flex-col gap-3">
+          {/* Context Badge */}
+          <div className="flex items-center justify-between bg-[#14191E] border border-[#2A323B] rounded-full px-4 py-1.5">
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8A99AD]">
+              {uploadMode === 'QUALY' ? 'QUALIFICATION UPLOAD' : 'RACE FINAL UPLOAD'}
+            </span>
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#FF6B00]">
+              {selectedEventFormattedDate}
+            </span>
+          </div>
+
+          {/* Optional Finals Grid Preview when in RACE mode */}
+          {uploadMode === 'RACE' && finalsSplitGroups.length > 0 && (
+            <div className="w-full flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => setShowFinalsSplit((s) => !s)}
+                className="w-full bg-[#14191E] hover:bg-[#192026] border border-[#38BDF8]/50 rounded-full h-9 px-4 flex items-center justify-center gap-1.5 text-[11px] font-display font-extrabold uppercase tracking-wider text-[#38BDF8] cursor-pointer transition"
+              >
+                <span>
+                  {showFinalsSplit
+                    ? 'HIDE FINALS STARTING GRID'
+                    : `VIEW FINALS GRID (FINAL A–${finalsSplitGroups[finalsSplitGroups.length - 1].letter} FROM QUALY)`}
+                </span>
+              </button>
+
+              {showFinalsSplit && (
+                <div className="bg-[#14191E] border border-[#38BDF8]/50 rounded-2xl p-3 flex flex-col gap-2">
+                  <span className="font-display font-extrabold text-xs tracking-wider text-[#38BDF8] uppercase">
+                    ALPHABETICAL FINALS GRID (Max {parsedAvailableKarts} / Final)
+                  </span>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto">
-                    {randomizedHeats.map((heat) => (
+                    {finalsSplitGroups.map((grp) => (
                       <div
-                        key={heat.batchNo}
+                        key={grp.letter}
                         className="bg-[#1C2228] border border-[#2A323B] rounded-xl p-2 flex flex-col gap-1"
                       >
                         <span className="font-display font-extrabold text-xs text-[#FF6B00] uppercase">
-                          QUALY {heat.batchNo} ({heat.racers.length} Racers)
+                          FINAL {grp.letter} ({grp.entries.length} Drivers)
                         </span>
-                        {heat.racers.map((r, rIdx) => (
-                          <span
-                            key={r.driverId}
-                            className="text-[10px] font-mono text-white/90 truncate"
+                        {grp.entries.map((e) => (
+                          <div
+                            key={e.driverId}
+                            className="flex items-center justify-between text-[10px] font-mono text-white/90 gap-1"
                           >
-                            {rIdx + 1}. {buildMemberTrackDriverId(r, rIdx)}
-                          </span>
+                            <span className="truncate">
+                              P{e.gridPosInFinal}. {e.displayName}
+                            </span>
+                            <span className="text-[#38BDF8] shrink-0">
+                              {formatMsToLapText(e.bestLapMs) || 'DNS'}
+                            </span>
+                          </div>
                         ))}
                       </div>
                     ))}
@@ -813,69 +1500,9 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                 </div>
               )}
             </div>
-          ) : (
-            finalsSplitGroups.length > 0 && (
-              <div className="w-full flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowFinalsSplit((s) => !s)}
-                  className="w-full bg-[#14191E] hover:bg-[#192026] border border-[#38BDF8]/50 rounded-full h-9 px-4 flex items-center justify-center gap-1.5 text-[11px] font-display font-extrabold uppercase tracking-wider text-[#38BDF8] cursor-pointer transition"
-                >
-                  <span>
-                    {showFinalsSplit
-                      ? 'HIDE FINALS STARTING GRID'
-                      : `VIEW FINALS GRID (FINAL A–${finalsSplitGroups[finalsSplitGroups.length - 1].letter} FROM QUALY)`}
-                  </span>
-                </button>
-
-                {showFinalsSplit && (
-                  <div className="bg-[#14191E] border border-[#38BDF8]/50 rounded-2xl p-3 flex flex-col gap-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-display font-extrabold text-xs tracking-wider text-[#38BDF8] uppercase">
-                        ALPHABETICAL FINALS GRID (Max {parsedMaxKarts} / Final)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleExportFinalsGridCsv}
-                        className="text-[10px] font-extrabold uppercase px-2.5 py-0.5 rounded-full bg-[#38BDF8] text-black flex items-center gap-1 cursor-pointer"
-                      >
-                        <Download className="w-2.5 h-2.5" />
-                        Export Grid CSV
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto">
-                      {finalsSplitGroups.map((grp) => (
-                        <div
-                          key={grp.letter}
-                          className="bg-[#1C2228] border border-[#2A323B] rounded-xl p-2 flex flex-col gap-1"
-                        >
-                          <span className="font-display font-extrabold text-xs text-[#FF6B00] uppercase">
-                            FINAL {grp.letter} ({grp.entries.length} Drivers)
-                          </span>
-                          {grp.entries.map((e) => (
-                            <div
-                              key={e.driverId}
-                              className="flex items-center justify-between text-[10px] font-mono text-white/90 gap-1"
-                            >
-                              <span className="truncate">
-                                P{e.gridPosInFinal}. {e.displayName}
-                              </span>
-                              <span className="text-[#38BDF8] shrink-0">
-                                {formatMsToLapText(e.bestLapMs) || 'DNS'}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )
           )}
 
-          {/* 5. ADD CSV (Supports 1 or Multiple CSV Files at Once!) & SCAN PRINTED SHEET (PHOTO) */}
+          {/* Hidden File Inputs */}
           <input
             ref={csvInputRef}
             type="file"
@@ -893,39 +1520,67 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
             className="hidden"
           />
 
-          <div className="flex flex-col gap-2">
-            {/* Primary ADD CSV Pill (Matching Wireframe) */}
-            <button
-              type="button"
-              onClick={() => csvInputRef.current?.click()}
-              className="w-full bg-[#14191E] hover:bg-[#222930] border-2 border-[#FF6B00]/80 hover:border-[#FF6B00] active:scale-[0.99] transition-all rounded-full h-11 px-5 flex items-center justify-center gap-2 shadow-md cursor-pointer"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-[#FF6B00]" />
-              <span className="font-display font-extrabold text-base tracking-wider text-[#FF6B00] uppercase truncate">
-                {uploadedFileNames.length > 0 && !photoPreviewUrl
-                  ? `ADD MORE CSV (${uploadedFileNames.length} FILE${uploadedFileNames.length === 1 ? '' : 'S'} LOADED)`
-                  : 'ADD CSV'}
-              </span>
-            </button>
+          {/* Two Big Action Cards Matching Wireframe 4 (when no rows loaded yet, full-height cards; compact pills once rows are loaded) */}
+          {parsedRows.length === 0 && !photoPreviewUrl ? (
+            <div className="flex flex-col gap-3">
+              <button
+                type="button"
+                onClick={() => csvInputRef.current?.click()}
+                className="w-full bg-[#14191E] hover:bg-[#192026] border-2 border-[#FF6B00]/80 hover:border-[#FF6B00] active:scale-[0.99] transition-all rounded-3xl h-36 p-5 flex flex-col items-center justify-center gap-2 shadow-lg cursor-pointer"
+              >
+                <FileSpreadsheet className="w-8 h-8 text-[#FF6B00]" />
+                <span className="font-display font-extrabold text-2xl tracking-wider text-[#FF6B00] uppercase">
+                  ADD CSV
+                </span>
+                <span className="text-[11px] text-[#8A99AD]">
+                  Select one or multiple SpeedHive CSV files
+                </span>
+              </button>
 
-            {/* Secondary SCAN PRINTED SHEET (PHOTO) Pill */}
-            <button
-              type="button"
-              onClick={() => photoInputRef.current?.click()}
-              className="w-full bg-[#14191E] hover:bg-[#222930] border border-[#38BDF8]/60 hover:border-[#38BDF8] active:scale-[0.99] transition-all rounded-full h-10 px-5 flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Camera className="w-4 h-4 text-[#38BDF8]" />
-              <span className="font-display font-extrabold text-xs sm:text-sm tracking-wider text-[#38BDF8] uppercase">
-                {isScanningPhoto
-                  ? 'SCANNING PRINTED SHEET...'
-                  : photoPreviewUrl
-                    ? 'CHANGE PRINTED SHEET PHOTO'
+              <button
+                type="button"
+                onClick={handleDownloadUploadTemplateCsv}
+                className="w-full bg-[#14191E] hover:bg-[#192026] border border-[#2A323B] hover:border-[#38BDF8]/70 active:scale-[0.99] transition-all rounded-3xl h-32 p-5 flex flex-col items-center justify-center text-center gap-1.5 shadow-lg cursor-pointer"
+              >
+                <Download className="w-6 h-6 text-[#38BDF8]" />
+                <span className="font-display font-extrabold text-lg sm:text-xl tracking-wider text-[#FF6B00] uppercase leading-tight">
+                  DOWNLOAD CSV FOR DATA UPLOAD
+                </span>
+                <span className="text-[11px] text-[#8A99AD]">
+                  Pre-filled SpeedHive template with Driver IDs
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => photoInputRef.current?.click()}
+                className="w-full bg-[#14191E] hover:bg-[#222930] border border-[#38BDF8]/50 hover:border-[#38BDF8] active:scale-[0.99] transition-all rounded-full h-10 px-5 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Camera className="w-4 h-4 text-[#38BDF8]" />
+                <span className="font-display font-extrabold text-xs sm:text-sm tracking-wider text-[#38BDF8] uppercase">
+                  {isScanningPhoto
+                    ? 'SCANNING PRINTED SHEET...'
                     : 'SCAN PRINTED SHEET (PHOTO)'}
-              </span>
-            </button>
-          </div>
+                </span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => csvInputRef.current?.click()}
+                className="w-full bg-[#14191E] hover:bg-[#222930] border-2 border-[#FF6B00]/80 hover:border-[#FF6B00] rounded-full h-11 px-5 flex items-center justify-center gap-2 shadow-md cursor-pointer"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-[#FF6B00]" />
+                <span className="font-display font-extrabold text-sm sm:text-base tracking-wider text-[#FF6B00] uppercase truncate">
+                  ADD MORE CSV ({uploadedFileNames.length} FILE
+                  {uploadedFileNames.length === 1 ? '' : 'S'} LOADED)
+                </span>
+              </button>
+            </div>
+          )}
 
-          {/* 6. AUTOMATICALLY SORTED VALIDATION & DRIVER MATCHING TABLE */}
+          {/* Auto-Sorted Validation & Driver Matching Table */}
           {(parsedRows.length > 0 || photoPreviewUrl) && (
             <div className="w-full bg-[#14191E] border-2 border-[#FF6B00]/60 rounded-3xl p-3 flex flex-col gap-2.5">
               <div className="flex items-center justify-between border-b border-[#2A323B] pb-2">
@@ -935,9 +1590,7 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                     RACERS)
                   </span>
                   <span className="text-[10px] text-[#8A99AD]">
-                    {uploadMode === 'QUALY'
-                      ? 'Automatically sorted by fastest Best Lap across all added Qualy CSVs'
-                      : 'Automatically sorted & matched to each racer'}
+                    Verify driver matches & times before uploading
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -969,11 +1622,8 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                   <img
                     src={photoPreviewUrl}
                     alt="Printed Timing Sheet"
-                    className="w-full max-h-44 object-contain rounded-xl"
+                    className="w-full max-h-40 object-contain rounded-xl"
                   />
-                  <span className="text-[10px] text-[#8A99AD]">
-                    Printed timing sheet reference photo
-                  </span>
                 </div>
               )}
 
@@ -991,12 +1641,11 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                 </div>
               )}
 
-              {/* Editable Validation Rows */}
-              <div className="flex flex-col gap-2 max-h-64 overflow-y-auto pr-0.5">
+              <div className="flex flex-col gap-2 max-h-60 overflow-y-auto pr-0.5">
                 {parsedRows.map((row, idx) => {
                   const isMatched = Boolean(row.matchedDriverId)
                   const projectedFinalLetter = String.fromCharCode(
-                    65 + Math.min(25, Math.floor(idx / parsedMaxKarts))
+                    65 + Math.min(25, Math.floor(idx / parsedAvailableKarts))
                   )
 
                   return (
@@ -1042,7 +1691,6 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                             <option value="DNS">DNS</option>
                             <option value="DSQ">DSQ</option>
                           </select>
-
                           <button
                             type="button"
                             onClick={() => handleRemoveRow(row.rowId)}
@@ -1054,7 +1702,6 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                         </div>
                       </div>
 
-                      {/* League Driver Match Dropdown */}
                       <div className="flex items-center gap-2">
                         <span
                           className={`text-[9px] font-extrabold uppercase px-2 py-0.5 rounded-full shrink-0 ${
@@ -1065,7 +1712,6 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                         >
                           {isMatched ? 'MATCHED' : 'GUEST / NEW'}
                         </span>
-
                         <select
                           value={row.matchedDriverId || ''}
                           onChange={(e) =>
@@ -1090,7 +1736,6 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                         </select>
                       </div>
 
-                      {/* Laps, Best Lap, and Total Time (for RACE mode) */}
                       <div
                         className={`grid gap-2 ${
                           uploadMode === 'RACE' ? 'grid-cols-3' : 'grid-cols-2'
@@ -1179,12 +1824,16 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
           )}
         </div>
 
-        {/* 7. BOTTOM TWO CARDS: CANCEL & UPLOAD RESULT (Matching Wireframe) */}
+        {/* Bottom CANCEL & UPLOAD RESULT Cards */}
         <div className="grid grid-cols-2 gap-3.5 w-full pt-1">
           <button
             type="button"
-            onClick={onBack}
-            className="bg-[#14191E] hover:bg-[#192026] border border-[#2A323B] hover:border-red-500/50 active:scale-[0.98] transition-all rounded-3xl h-36 p-4 flex flex-col items-center justify-center shadow-lg cursor-pointer"
+            onClick={() =>
+              setStep(
+                uploadMode === 'QUALY' ? 'qualy-randomizer' : 'select-session'
+              )
+            }
+            className="bg-[#14191E] hover:bg-[#192026] border border-[#2A323B] hover:border-red-500/50 active:scale-[0.98] transition-all rounded-3xl h-28 p-4 flex flex-col items-center justify-center shadow-lg cursor-pointer"
           >
             <span className="font-display font-extrabold text-2xl tracking-wider text-[#EF4444] uppercase">
               CANCEL
@@ -1195,10 +1844,10 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
             type="button"
             disabled={isPublishing || parsedRows.length === 0}
             onClick={handleConfirmUploadResult}
-            className="bg-[#14191E] hover:bg-[#192026] border border-[#FF6B00]/70 hover:border-[#FF6B00] active:scale-[0.98] transition-all rounded-3xl h-36 p-4 flex flex-col items-center justify-center text-center gap-1 shadow-lg cursor-pointer disabled:opacity-40"
+            className="bg-[#14191E] hover:bg-[#192026] border border-[#FF6B00]/70 hover:border-[#FF6B00] active:scale-[0.98] transition-all rounded-3xl h-28 p-4 flex flex-col items-center justify-center text-center gap-1 shadow-lg cursor-pointer disabled:opacity-40"
           >
-            <Upload className="w-5 h-5 text-[#FF6B00]" />
-            <span className="font-display font-extrabold text-xl sm:text-2xl tracking-wider text-[#FF6B00] uppercase leading-tight">
+            <Sparkles className="w-5 h-5 text-[#FF6B00]" />
+            <span className="font-display font-extrabold text-xl tracking-wider text-[#FF6B00] uppercase leading-tight">
               {isPublishing ? 'UPLOADING...' : 'UPLOAD RESULT'}
             </span>
           </button>

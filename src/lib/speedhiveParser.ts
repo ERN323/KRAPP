@@ -478,6 +478,110 @@ export interface QualyHeatGroup {
   racers: LeagueMemberItem[]
 }
 
+export interface RandomizedQualySlot {
+  slotId: string
+  driverId: string | null
+  displayName: string
+  firstName: string
+  surname: string
+  driverNumber: string
+  teamName: string
+  trackDriverId: string
+  qualyLetter: string // 'A', 'B', 'C', ...
+  gridPos: number
+  isGuestSlot: boolean
+}
+
+export function getQualyGroupLabel(index: number): string {
+  // 0 -> 'A', 1 -> 'B', ..., 25 -> 'Z', 26 -> 'AA'
+  if (index < 26) {
+    return String.fromCharCode(65 + index)
+  }
+  const first = String.fromCharCode(65 + Math.floor(index / 26) - 1)
+  const second = String.fromCharCode(65 + (index % 26))
+  return `${first}${second}`
+}
+
+export function generateQualyOrderSlots(
+  selectedMembers: LeagueMemberItem[],
+  participantCount: number,
+  availableKartCount: number,
+  teamLookup: (driverId: string) => string
+): RandomizedQualySlot[] {
+  const safeParticipants = Math.max(1, Math.floor(participantCount || 1))
+  const safeKarts = Math.max(1, Math.floor(availableKartCount || 12))
+
+  // Build exact pool of `safeParticipants` entries: selected members first, padded with Guest slots if needed
+  const pool: Omit<RandomizedQualySlot, 'qualyLetter' | 'gridPos'>[] = []
+
+  const membersToUse = selectedMembers.slice(0, safeParticipants)
+  membersToUse.forEach((m, idx) => {
+    const fullName =
+      `${m.firstName} ${m.surname}`.trim() ||
+      m.displayName ||
+      m.handle.replace(/^@/, '')
+    pool.push({
+      slotId: `member-${m.driverId}`,
+      driverId: m.driverId,
+      displayName: fullName,
+      firstName: m.firstName || fullName.split(/\s+/)[0] || 'Driver',
+      surname: m.surname || fullName.split(/\s+/).slice(1).join(' '),
+      driverNumber: (m.driverNumber || '').trim() || String(idx + 1),
+      teamName: m.teamName || teamLookup(m.driverId) || '',
+      trackDriverId: buildMemberTrackDriverId(m, idx),
+      isGuestSlot: false,
+    })
+  })
+
+  const extraGuests = safeParticipants - pool.length
+  for (let g = 1; g <= extraGuests; g++) {
+    const guestNum = String(pool.length + 1)
+    pool.push({
+      slotId: `guest-${g}-${Date.now()}`,
+      driverId: null,
+      displayName: `Guest Racer ${g}`,
+      firstName: 'Guest',
+      surname: `Racer ${g}`,
+      driverNumber: guestNum,
+      teamName: '',
+      trackDriverId: `G.Racer${g} - ${guestNum}`,
+      isGuestSlot: true,
+    })
+  }
+
+  // Fisher-Yates shuffle
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    const tmp = pool[i]
+    pool[i] = pool[j]
+    pool[j] = tmp
+  }
+
+  // Split into equal-sized heats (A, B, C...) so no heat exceeds availableKartCount
+  const numHeats = Math.ceil(pool.length / safeKarts)
+  const baseSize = Math.floor(pool.length / numHeats)
+  const remainder = pool.length % numHeats
+
+  const slots: RandomizedQualySlot[] = []
+  let cursor = 0
+  for (let h = 0; h < numHeats; h++) {
+    const letter = getQualyGroupLabel(h)
+    const count = baseSize + (h < remainder ? 1 : 0)
+    for (let pos = 0; pos < count; pos++) {
+      const entry = pool[cursor++]
+      if (entry) {
+        slots.push({
+          ...entry,
+          qualyLetter: letter,
+          gridPos: pos + 1,
+        })
+      }
+    }
+  }
+
+  return slots
+}
+
 export function generateRandomQualyHeats(
   racers: LeagueMemberItem[],
   maxKartsPerHeat: number
