@@ -1067,11 +1067,31 @@ export const LeagueStandingsScreen: React.FC<LeagueStandingsScreenProps> = ({
                                 <span className="font-display font-extrabold text-sm tracking-wide text-white uppercase truncate">
                                   {rb.eventName}
                                 </span>
-                                <span className="text-[10px] text-[#8A99AD]">
-                                  {fmtDate}
-                                  {rb.qualiPos ? ` · Qualy P${rb.qualiPos}` : ''}
-                                  {rb.fastestLapPoints > 0 ? ' · Fastest Lap' : ''}
-                                  {rb.polePoints > 0 ? ' · Pole' : ''}
+                                <span className="text-[10px] text-[#8A99AD] flex flex-wrap items-center gap-x-1.5">
+                                  <span>{fmtDate}</span>
+                                  {rb.racePoints > 0 && (
+                                    <span className="text-white/80 font-semibold">
+                                      · Race +{rb.racePoints}
+                                    </span>
+                                  )}
+                                  {rb.qualiPos != null && (
+                                    <span className="text-[#38BDF8] font-semibold">
+                                      · Q{rb.qualiPos}
+                                      {rb.qualiPoints > 0
+                                        ? ` (+${rb.qualiPoints})`
+                                        : ''}
+                                    </span>
+                                  )}
+                                  {rb.fastestLapPoints > 0 && (
+                                    <span className="text-[#A855F7] font-extrabold">
+                                      · FL +{rb.fastestLapPoints}
+                                    </span>
+                                  )}
+                                  {rb.polePoints > 0 && (
+                                    <span className="text-[#FACC15] font-extrabold">
+                                      · Pole +{rb.polePoints}
+                                    </span>
+                                  )}
                                 </span>
                               </div>
 
