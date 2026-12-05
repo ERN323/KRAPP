@@ -745,6 +745,29 @@ export async function setRaceRsvpInSupabase(
   return (String(data) as 'PARTICIPATE' | 'PASS') || status
 }
 
+export async function fetchEventRsvpsInSupabase(
+  eventId: string
+): Promise<Record<string, 'PARTICIPATE' | 'PASS'>> {
+  const { data, error } = await supabase
+    .from('event_rsvps')
+    .select('driver_id, status')
+    .eq('event_id', eventId)
+
+  if (error || !Array.isArray(data)) {
+    return {}
+  }
+
+  const rsvpMap: Record<string, 'PARTICIPATE' | 'PASS'> = {}
+  data.forEach((row: Record<string, unknown>) => {
+    const driverId = String(row.driver_id || '')
+    const st = String(row.status || '').toUpperCase()
+    if (driverId && (st === 'PARTICIPATE' || st === 'PASS')) {
+      rsvpMap[driverId] = st as 'PARTICIPATE' | 'PASS'
+    }
+  })
+  return rsvpMap
+}
+
 export async function assignDriverPenaltyInSupabase(input: {
   leagueId: string
   targetDriverId: string

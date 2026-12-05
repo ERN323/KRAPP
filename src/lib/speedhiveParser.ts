@@ -492,6 +492,28 @@ export interface QualyHeatGroup {
   racers: LeagueMemberItem[]
 }
 
+export interface ManualGuestRacer {
+  id: string
+  firstName: string
+  surname: string
+  driverNumber: string
+  teamName: string
+}
+
+export function buildGuestTrackDriverId(
+  guest: ManualGuestRacer,
+  fallbackNum: number
+): string {
+  const first = (guest.firstName || '').trim()
+  const last = (guest.surname || '').trim()
+  const num = (guest.driverNumber || '').trim() || String(fallbackNum)
+  if (first && last) {
+    const capLast = last.charAt(0).toUpperCase() + last.slice(1)
+    return `${first.charAt(0).toUpperCase()}.${capLast} - ${num}`
+  }
+  return `${first || last || 'Guest'} - ${num}`
+}
+
 export interface RandomizedQualySlot {
   slotId: string
   driverId: string | null
@@ -518,18 +540,16 @@ export function getQualyGroupLabel(index: number): string {
 
 export function generateQualyOrderSlots(
   selectedMembers: LeagueMemberItem[],
-  participantCount: number,
+  manualGuests: ManualGuestRacer[],
   availableKartCount: number,
   teamLookup: (driverId: string) => string
 ): RandomizedQualySlot[] {
-  const safeParticipants = Math.max(1, Math.floor(participantCount || 1))
   const safeKarts = Math.max(1, Math.floor(availableKartCount || 12))
 
-  // Build exact pool of `safeParticipants` entries: selected members first, padded with Guest slots if needed
+  // Build exact pool from selected participating league members + manually added Guest Racers
   const pool: Omit<RandomizedQualySlot, 'qualyLetter' | 'gridPos'>[] = []
 
-  const membersToUse = selectedMembers.slice(0, safeParticipants)
-  membersToUse.forEach((m, idx) => {
+  selectedMembers.forEach((m, idx) => {
     const fullName =
       `${m.firstName} ${m.surname}`.trim() ||
       m.displayName ||
@@ -547,21 +567,29 @@ export function generateQualyOrderSlots(
     })
   })
 
-  const extraGuests = safeParticipants - pool.length
-  for (let g = 1; g <= extraGuests; g++) {
-    const guestNum = String(pool.length + 1)
+  manualGuests.forEach((guest, gIdx) => {
+    const fallbackNum = pool.length + 1
+    const first = (guest.firstName || '').trim() || 'Guest'
+    const last = (guest.surname || '').trim() || `Racer ${gIdx + 1}`
+    const fullName = `${first} ${last}`.trim()
+    const num = (guest.driverNumber || '').trim() || String(fallbackNum)
     pool.push({
-      slotId: `guest-${g}-${Date.now()}`,
+      slotId: `guest-${guest.id}`,
       driverId: null,
-      displayName: `Guest Racer ${g}`,
-      firstName: 'Guest',
-      surname: `Racer ${g}`,
-      driverNumber: guestNum,
-      teamName: '',
-      trackDriverId: `G.Racer${g} - ${guestNum}`,
+      displayName: fullName,
+      firstName: first,
+      surname: last,
+      driverNumber: num,
+      teamName: (guest.teamName || '').trim(),
+      trackDriverId: buildGuestTrackDriverId(
+        { ...guest, firstName: first, surname: last, driverNumber: num },
+        fallbackNum
+      ),
       isGuestSlot: true,
     })
-  }
+  })
+
+  if (pool.length === 0) return []
 
   // Fisher-Yates shuffle
   for (let i = pool.length - 1; i > 0; i--) {

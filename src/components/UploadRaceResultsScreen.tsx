@@ -11,6 +11,7 @@ import {
   Trash2,
   Flag,
   Users,
+  UserPlus,
   FileSpreadsheet,
   Sparkles,
   Lock,
@@ -28,16 +29,19 @@ import {
   LeagueTeam,
   EventUploadState,
   fetchEventUploadStateInSupabase,
+  fetchEventRsvpsInSupabase,
   uploadSessionResultsInSupabase,
 } from '../lib/leaguesRepo'
 import {
   ParsedSessionRow,
   SessionResultStatus,
   RandomizedQualySlot,
+  ManualGuestRacer,
   decodeCsvFileBuffer,
   parseSpeedhiveCsvText,
   parseTimeMs,
   buildMemberTrackDriverId,
+  buildGuestTrackDriverId,
   generateQualyOrderSlots,
   computeAlphabeticalFinalsSplit,
   exportFinalGridCsv,
@@ -56,6 +60,8 @@ interface StoredLockedQualy {
   participantCount: number
   availableKartCount: number
   slots: RandomizedQualySlot[]
+  selectedMemberIds?: string[]
+  guestRacers?: ManualGuestRacer[]
 }
 
 const getQualyStorageKey = (leagueId: string, eventId: string) =>
@@ -119,15 +125,17 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
   const [uploadMode, setUploadMode] = useState<'QUALY' | 'RACE'>('QUALY')
   const [selectedEventId, setSelectedEventId] = useState<string>('')
 
-  // Step 3: Qualification Randomizer State (persisted per event in localStorage — no new DB table needed)
-  const [participantCountInput, setParticipantCountInput] = useState<string>(
-    () => String(members.length > 0 ? members.length : 12)
-  )
+  // Step 3: Qualification Randomizer State (RSVP-based + editable Guest Racers, persisted in localStorage)
   const [availableKartCountInput, setAvailableKartCountInput] =
     useState<string>('12')
+  const [eventRsvps, setEventRsvps] = useState<
+    Record<string, 'PARTICIPATE' | 'PASS'>
+  >({})
+  const [loadingEventRsvps, setLoadingEventRsvps] = useState(false)
   const [selectedMemberIdsForQualy, setSelectedMemberIdsForQualy] = useState<
     string[]
-  >(() => members.map((m) => m.driverId))
+  >([])
+  const [guestRacers, setGuestRacers] = useState<ManualGuestRacer[]>([])
   const [showRacerSelector, setShowRacerSelector] = useState(false)
   const [qualySlots, setQualySlots] = useState<RandomizedQualySlot[]>([])
   const [isQualyLocked, setIsQualyLocked] = useState(false)
@@ -160,16 +168,6 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
   const csvInputRef = useRef<HTMLInputElement>(null)
   const photoInputRef = useRef<HTMLInputElement>(null)
 
-  // Sync default participating members when members list finishes loading
-  useEffect(() => {
-    if (members.length > 0 && selectedMemberIdsForQualy.length === 0) {
-      setSelectedMemberIdsForQualy(members.map((m) => m.driverId))
-      if (!isQualyLocked && qualySlots.length === 0) {
-        setParticipantCountInput(String(members.length))
-      }
-    }
-  }, [members])
-
   const selectedEvent =
     events.find((e) => e.id === selectedEventId) || null
 
@@ -193,8 +191,8 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
     }
   }
 
-  // Load saved/locked Qualy state & Supabase event state when a race card is picked
-  const handleSelectRaceCard = (ev: LeagueRaceEvent) => {
+  // Load saved/locked Qualy state, RSVPs & Supabase event state when a race card is picked
+  const handleSelectRaceCard = async (ev: LeagueRaceEvent) => {
     setSelectedEventId(ev.id)
     setErrorMsg('')
     setSuccessMsg('')
@@ -208,32 +206,80 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
     setPhotoPreviewUrl(null)
 
     const stored = readStoredQualy(league.id, ev.id)
-    if (stored && stored.slots.length > 0) {
+    const savedGuests = Array.isArray(stored?.guestRacers)
+      ? stored.guestRacers
+      : []
+
+    if (stored && (stored.slots.length > 0 || savedGuests.length > 0)) {
       setQualySlots(stored.slots)
       setIsQualyLocked(stored.locked)
       setQualyLockedAt(stored.lockedAt)
-      setParticipantCountInput(String(stored.participantCount))
-      setAvailableKartCountInput(String(stored.availableKartCount))
-      setFinalKartsCountInput(String(stored.availableKartCount))
+      setAvailableKartCountInput(String(stored.availableKartCount || 12))
+      setFinalKartsCountInput(String(stored.availableKartCount || 12))
+      setGuestRacers(savedGuests)
     } else {
       setQualySlots([])
       setIsQualyLocked(false)
       setQualyLockedAt(null)
-      setParticipantCountInput(
-        String(members.length > 0 ? members.length : 12)
-      )
       setAvailableKartCountInput('12')
       setFinalKartsCountInput('12')
+      setGuestRacers([])
     }
 
-    refreshEventState(ev.id)
     setStep('select-session')
+    refreshEventState(ev.id)
+
+    // Load per-race PARTICIPATE / PASS RSVPs so randomization only includes participating racers by default
+    setLoadingEventRsvps(true)
+    try {
+      const rsvpMap = await fetchEventRsvpsInSupabase(ev.id)
+      setEventRsvps(rsvpMap)
+
+      const participatingIds = members
+        .filter((m) => rsvpMap[m.driverId] === 'PARTICIPATE')
+        .map((m) => m.driverId)
+
+      if (stored?.locked && Array.isArray(stored.selectedMemberIds)) {
+        setSelectedMemberIdsForQualy(stored.selectedMemberIds)
+      } else if (stored?.locked && stored.slots.length > 0) {
+        const lockedMemberIds = stored.slots
+          .map((s) => s.driverId)
+          .filter((id): id is string => Boolean(id))
+        setSelectedMemberIdsForQualy(lockedMemberIds)
+      } else {
+        setSelectedMemberIdsForQualy(participatingIds)
+      }
+    } finally {
+      setLoadingEventRsvps(false)
+    }
   }
 
-  const parsedParticipantCount = Math.max(
-    1,
-    parseInt(participantCountInput, 10) || 1
-  )
+  // Keep RSVP-based participating list synced if `members` finishes loading after RSVPs
+  useEffect(() => {
+    if (!selectedEventId || isQualyLocked || loadingEventRsvps) return
+    if (
+      selectedMemberIdsForQualy.length === 0 &&
+      Object.keys(eventRsvps).length > 0 &&
+      members.length > 0
+    ) {
+      const participatingIds = members
+        .filter((m) => eventRsvps[m.driverId] === 'PARTICIPATE')
+        .map((m) => m.driverId)
+      if (participatingIds.length > 0) {
+        setSelectedMemberIdsForQualy(participatingIds)
+      }
+    }
+  }, [members, eventRsvps, selectedEventId, isQualyLocked, loadingEventRsvps])
+
+  const rsvpParticipatingIds = members
+    .filter((m) => eventRsvps[m.driverId] === 'PARTICIPATE')
+    .map((m) => m.driverId)
+  const rsvpPassCount = members.filter(
+    (m) => eventRsvps[m.driverId] === 'PASS'
+  ).length
+
+  const parsedParticipantCount =
+    selectedMemberIdsForQualy.length + guestRacers.length
   const parsedAvailableKarts = Math.max(
     1,
     parseInt(availableKartCountInput, 10) || 12
@@ -245,8 +291,91 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
 
   const expectedQualyHeatCount = Math.max(
     1,
-    Math.ceil(parsedParticipantCount / parsedAvailableKarts)
+    Math.ceil(Math.max(1, parsedParticipantCount) / parsedAvailableKarts)
   )
+
+  const persistQualyDraft = (
+    nextSlots: RandomizedQualySlot[],
+    nextLocked: boolean,
+    nextLockedAt: string | null,
+    nextMemberIds: string[],
+    nextGuests: ManualGuestRacer[]
+  ) => {
+    if (!selectedEvent) return
+    writeStoredQualy(league.id, selectedEvent.id, {
+      locked: nextLocked,
+      lockedAt: nextLockedAt,
+      participantCount: nextMemberIds.length + nextGuests.length,
+      availableKartCount: parsedAvailableKarts,
+      slots: nextSlots,
+      selectedMemberIds: nextMemberIds,
+      guestRacers: nextGuests,
+    })
+  }
+
+  // Single-tap Add Guest Racer (editable name, surname, number, optional team)
+  const handleAddGuestRacer = () => {
+    if (isQualyLocked) return
+    const usedNumbers = new Set<number>()
+    members.forEach((m) => {
+      const n = parseInt((m.driverNumber || '').trim(), 10)
+      if (!Number.isNaN(n) && n > 0) usedNumbers.add(n)
+    })
+    guestRacers.forEach((g) => {
+      const n = parseInt((g.driverNumber || '').trim(), 10)
+      if (!Number.isNaN(n) && n > 0) usedNumbers.add(n)
+    })
+    let candidateNum = 1
+    while (usedNumbers.has(candidateNum)) candidateNum++
+
+    const newGuest: ManualGuestRacer = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      firstName: '',
+      surname: '',
+      driverNumber: String(candidateNum),
+      teamName: '',
+    }
+    const nextGuests = [...guestRacers, newGuest]
+    setGuestRacers(nextGuests)
+    persistQualyDraft(
+      qualySlots,
+      false,
+      null,
+      selectedMemberIdsForQualy,
+      nextGuests
+    )
+  }
+
+  const handleUpdateGuestRacer = (
+    guestId: string,
+    patch: Partial<ManualGuestRacer>
+  ) => {
+    if (isQualyLocked) return
+    const nextGuests = guestRacers.map((g) =>
+      g.id === guestId ? { ...g, ...patch } : g
+    )
+    setGuestRacers(nextGuests)
+    persistQualyDraft(
+      qualySlots,
+      false,
+      null,
+      selectedMemberIdsForQualy,
+      nextGuests
+    )
+  }
+
+  const handleRemoveGuestRacer = (guestId: string) => {
+    if (isQualyLocked) return
+    const nextGuests = guestRacers.filter((g) => g.id !== guestId)
+    setGuestRacers(nextGuests)
+    persistQualyDraft(
+      qualySlots,
+      false,
+      null,
+      selectedMemberIdsForQualy,
+      nextGuests
+    )
+  }
 
   // Compute Alphabetical Finals Split (A, B, C...) from Combined Qualifying
   const finalsSplitGroups = computeAlphabeticalFinalsSplit(
@@ -274,14 +403,19 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
   const handleRandomizeQualification = () => {
     if (!selectedEvent || isQualyLocked) return
 
-    const poolMembers =
-      selectedMemberIdsForQualy.length > 0
-        ? members.filter((m) => selectedMemberIdsForQualy.includes(m.driverId))
-        : members
+    const poolMembers = members.filter((m) =>
+      selectedMemberIdsForQualy.includes(m.driverId)
+    )
+    if (poolMembers.length === 0 && guestRacers.length === 0) {
+      setQualyStatusMsg(
+        'No participants selected yet. Select participating league racers or add a guest racer first.'
+      )
+      return
+    }
 
     const generated = generateQualyOrderSlots(
       poolMembers,
-      parsedParticipantCount,
+      guestRacers,
       parsedAvailableKarts,
       lookupTeamName
     )
@@ -289,19 +423,21 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
     setQualyGroupFilter('ALL')
     setConfirmUnlocking(false)
     setQualyStatusMsg(
-      `Randomized ${generated.length} participants across ${Math.max(
+      `Randomized ${generated.length} participant${
+        generated.length === 1 ? '' : 's'
+      } (${poolMembers.length} League + ${guestRacers.length} Guest) across ${Math.max(
         1,
         new Set(generated.map((s) => s.qualyLetter)).size
-      )} equal qualification group(s).`
+      )} qualification group(s).`
     )
 
-    writeStoredQualy(league.id, selectedEvent.id, {
-      locked: false,
-      lockedAt: null,
-      participantCount: parsedParticipantCount,
-      availableKartCount: parsedAvailableKarts,
-      slots: generated,
-    })
+    persistQualyDraft(
+      generated,
+      false,
+      null,
+      selectedMemberIdsForQualy,
+      guestRacers
+    )
   }
 
   // Lock the randomized qualification order so it cannot be accidentally mixed up
@@ -313,16 +449,16 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
     setConfirmUnlocking(false)
     setShowRacerSelector(false)
     setQualyStatusMsg(
-      'Qualification order is LOCKED. Randomizing & count edits are disabled so the heats cannot get mixed up.'
+      'Qualification order is LOCKED. Randomizing, racer & guest edits are disabled so the heats cannot get mixed up.'
     )
 
-    writeStoredQualy(league.id, selectedEvent.id, {
-      locked: true,
-      lockedAt: nowIso,
-      participantCount: parsedParticipantCount,
-      availableKartCount: parsedAvailableKarts,
-      slots: qualySlots,
-    })
+    persistQualyDraft(
+      qualySlots,
+      true,
+      nowIso,
+      selectedMemberIdsForQualy,
+      guestRacers
+    )
   }
 
   const handleConfirmUnlockQualification = () => {
@@ -332,13 +468,13 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
     setConfirmUnlocking(false)
     setQualyStatusMsg('Qualification unlocked. You can now edit or re-shuffle.')
 
-    writeStoredQualy(league.id, selectedEvent.id, {
-      locked: false,
-      lockedAt: null,
-      participantCount: parsedParticipantCount,
-      availableKartCount: parsedAvailableKarts,
-      slots: qualySlots,
-    })
+    persistQualyDraft(
+      qualySlots,
+      false,
+      null,
+      selectedMemberIdsForQualy,
+      guestRacers
+    )
   }
 
   // Export Qualification Order CSV (`Qualy A`, `Qualy B`, `Qualy C` + Track `Driver ID`)
@@ -1108,9 +1244,22 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
   }
 
   // =========================================================================
-  // STEP 3: QUALIFICATION RANDOMIZER (Counts, Randomize, Lock, Export, Upload)
+  // STEP 3: QUALIFICATION RANDOMIZER (RSVP Participants, Guests, Randomize, Lock, Export, Upload)
   // =========================================================================
   if (step === 'qualy-randomizer' && selectedEvent) {
+    // Sort members so PARTICIPATE racers appear first, then NO RSVP, then PASS
+    const sortedMembersByRsvp = [...members].sort((a, b) => {
+      const rank = (id: string) =>
+        eventRsvps[id] === 'PARTICIPATE'
+          ? 0
+          : eventRsvps[id] === 'PASS'
+            ? 2
+            : 1
+      const diff = rank(a.driverId) - rank(b.driverId)
+      if (diff !== 0) return diff
+      return a.displayName.localeCompare(b.displayName)
+    })
+
     return (
       <div className="flex flex-col flex-1 w-full">
         <TrackDayHeader
@@ -1123,31 +1272,27 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
 
         <div className="px-5 flex-1 flex flex-col justify-between gap-3 pb-2">
           <div className="flex flex-col gap-2.5">
-            {/* 1. INSERT PARTICIPANT COUNT PILL (Matching Wireframe) */}
-            <div
-              className={`w-full bg-[#1C2228] border rounded-full h-11 px-4 flex items-center justify-between gap-2 shadow-md transition ${
-                isQualyLocked
-                  ? 'border-[#2A323B]/60 opacity-75'
-                  : 'border-[#2A323B] focus-within:border-[#FF6B00]'
-              }`}
-            >
+            {/* 1. PARTICIPATING RACERS COUNT PILL (Driven by PARTICIPATE RSVPs + Added Guests) */}
+            <div className="w-full bg-[#1C2228] border border-[#2A323B] rounded-full h-11 px-4 flex items-center justify-between gap-2 shadow-md">
               <div className="flex items-center gap-2 min-w-0">
                 <Users className="w-4 h-4 text-[#FF6B00] shrink-0" />
-                <span className="font-display font-extrabold text-sm tracking-wider text-[#FF6B00] uppercase truncate">
-                  INSERT PARTICIPANT COUNT
-                </span>
+                <div className="flex flex-col min-w-0">
+                  <span className="font-display font-extrabold text-sm tracking-wider text-[#FF6B00] uppercase leading-none truncate">
+                    PARTICIPANTS
+                  </span>
+                  <span className="text-[9px] font-bold text-[#8A99AD] uppercase tracking-wider leading-tight truncate">
+                    {loadingEventRsvps
+                      ? 'Loading race RSVPs...'
+                      : `${selectedMemberIdsForQualy.length} League · ${guestRacers.length} Guest`}
+                  </span>
+                </div>
               </div>
-              <input
-                type="number"
-                min={1}
-                disabled={isQualyLocked}
-                value={participantCountInput}
-                onChange={(e) => setParticipantCountInput(e.target.value)}
-                className="w-20 bg-[#14191E] border border-[#2A323B] rounded-full h-7 text-center font-display font-extrabold text-sm text-white focus:outline-none focus:border-[#FF6B00] disabled:cursor-not-allowed disabled:opacity-60"
-              />
+              <span className="min-w-[3.2rem] bg-[#14191E] border border-[#FF6B00]/60 rounded-full h-7 px-3 flex items-center justify-center font-display font-extrabold text-sm text-white shrink-0">
+                {parsedParticipantCount}
+              </span>
             </div>
 
-            {/* 2. INSERT AVAILABLE KART COUNT PILL (Matching Wireframe) */}
+            {/* 2. INSERT AVAILABLE KART COUNT PILL */}
             <div
               className={`w-full bg-[#1C2228] border rounded-full h-11 px-4 flex items-center justify-between gap-2 shadow-md transition ${
                 isQualyLocked
@@ -1158,7 +1303,7 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
               <div className="flex items-center gap-2 min-w-0">
                 <Car className="w-4 h-4 text-[#38BDF8] shrink-0" />
                 <span className="font-display font-extrabold text-sm tracking-wider text-[#FF6B00] uppercase truncate">
-                  INSERT AVAILABLE KART COUNT
+                  AVAILABLE KART COUNT
                 </span>
               </div>
               <input
@@ -1174,51 +1319,85 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
               />
             </div>
 
-            {/* Optional Racer Attendance Picker (only while unlocked and league has members) */}
+            {/* 3. RSVP-BASED LEAGUE RACERS PICKER (Only PARTICIPATE selected by default; admin can override) */}
             {!isQualyLocked && members.length > 0 && (
               <div className="w-full">
                 <button
                   type="button"
                   onClick={() => setShowRacerSelector((o) => !o)}
-                  className="w-full bg-[#1C2228]/70 hover:bg-[#1C2228] border border-[#2A323B] rounded-full h-8 px-4 flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-[#8A99AD] hover:text-white transition cursor-pointer"
+                  className="w-full bg-[#1C2228]/80 hover:bg-[#1C2228] border border-[#2A323B] rounded-full h-9 px-4 flex items-center justify-between gap-2 text-[10px] font-extrabold uppercase tracking-wider text-[#8A99AD] hover:text-white transition cursor-pointer"
                 >
-                  <span>
-                    Participating League Racers (
-                    {selectedMemberIdsForQualy.length}/{members.length} selected
-                    {parsedParticipantCount > selectedMemberIdsForQualy.length
-                      ? ` + ${parsedParticipantCount - selectedMemberIdsForQualy.length} Guest`
-                      : ''}
+                  <span className="truncate">
+                    League Racers: {selectedMemberIdsForQualy.length} Selected (
+                    <span className="text-[#22C55E]">
+                      {rsvpParticipatingIds.length} Going
+                    </span>
+                    {rsvpPassCount > 0 && (
+                      <>
+                        {' '}
+                        ·{' '}
+                        <span className="text-red-400">
+                          {rsvpPassCount} Pass
+                        </span>
+                      </>
+                    )}
                     )
                   </span>
                   <ChevronDown
-                    className={`w-3.5 h-3.5 text-[#38BDF8] transition-transform ${
+                    className={`w-3.5 h-3.5 text-[#38BDF8] shrink-0 transition-transform ${
                       showRacerSelector ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
 
                 {showRacerSelector && (
-                  <div className="mt-1.5 bg-[#1C2228] border border-[#2A323B] rounded-2xl p-2.5 flex flex-col gap-1.5 max-h-40 overflow-y-auto shadow-lg">
-                    <div className="flex items-center justify-between pb-1 border-b border-[#2A323B]">
+                  <div className="mt-1.5 bg-[#1C2228] border border-[#2A323B] rounded-2xl p-2.5 flex flex-col gap-1.5 max-h-48 overflow-y-auto shadow-lg">
+                    <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#2A323B] flex-wrap">
                       <span className="text-[10px] font-bold uppercase text-[#8A99AD]">
-                        Tap racers attending this race:
+                        RSVP Attendance (tap to toggle):
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const allIds = members.map((m) => m.driverId)
-                          setSelectedMemberIdsForQualy(allIds)
-                          setParticipantCountInput(String(allIds.length))
-                        }}
-                        className="text-[10px] font-extrabold uppercase text-[#38BDF8] hover:underline cursor-pointer"
-                      >
-                        Select All
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedMemberIdsForQualy(rsvpParticipatingIds)
+                            persistQualyDraft(
+                              qualySlots,
+                              false,
+                              null,
+                              rsvpParticipatingIds,
+                              guestRacers
+                            )
+                          }}
+                          className="text-[10px] font-extrabold uppercase text-[#22C55E] hover:underline cursor-pointer"
+                        >
+                          Only Going ({rsvpParticipatingIds.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const allIds = members.map((m) => m.driverId)
+                            setSelectedMemberIdsForQualy(allIds)
+                            persistQualyDraft(
+                              qualySlots,
+                              false,
+                              null,
+                              allIds,
+                              guestRacers
+                            )
+                          }}
+                          className="text-[10px] font-extrabold uppercase text-[#38BDF8] hover:underline cursor-pointer"
+                        >
+                          Select All
+                        </button>
+                      </div>
                     </div>
-                    {members.map((m, mIdx) => {
+
+                    {sortedMembersByRsvp.map((m, mIdx) => {
                       const isChecked = selectedMemberIdsForQualy.includes(
                         m.driverId
                       )
+                      const rsvpStatus = eventRsvps[m.driverId]
                       return (
                         <button
                           key={m.driverId}
@@ -1230,11 +1409,15 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                                 )
                               : [...selectedMemberIdsForQualy, m.driverId]
                             setSelectedMemberIdsForQualy(nextIds)
-                            if (nextIds.length > 0) {
-                              setParticipantCountInput(String(nextIds.length))
-                            }
+                            persistQualyDraft(
+                              qualySlots,
+                              false,
+                              null,
+                              nextIds,
+                              guestRacers
+                            )
                           }}
-                          className={`w-full rounded-full px-3 py-1.5 flex items-center justify-between text-xs font-display font-bold uppercase tracking-wider transition cursor-pointer ${
+                          className={`w-full rounded-full px-3 py-1.5 flex items-center justify-between gap-2 text-xs font-display font-bold uppercase tracking-wider transition cursor-pointer ${
                             isChecked
                               ? 'bg-[#FF6B00]/15 border border-[#FF6B00]/60 text-white'
                               : 'bg-[#14191E] border border-[#2A323B] text-[#8A99AD]'
@@ -1243,17 +1426,32 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                           <span className="truncate">
                             {buildMemberTrackDriverId(m, mIdx)}
                           </span>
-                          <span
-                            className={`w-4 h-4 rounded flex items-center justify-center shrink-0 ${
-                              isChecked
-                                ? 'bg-[#FF6B00] text-black'
-                                : 'border border-[#8A99AD]'
-                            }`}
-                          >
-                            {isChecked && (
-                              <Check className="w-3 h-3 stroke-[3.5]" />
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {rsvpStatus === 'PARTICIPATE' ? (
+                              <span className="text-[9px] font-extrabold px-2 py-0.2 rounded-full bg-[#22C55E]/15 border border-[#22C55E]/50 text-[#22C55E]">
+                                GOING
+                              </span>
+                            ) : rsvpStatus === 'PASS' ? (
+                              <span className="text-[9px] font-extrabold px-2 py-0.2 rounded-full bg-red-500/15 border border-red-500/40 text-red-400">
+                                PASS
+                              </span>
+                            ) : (
+                              <span className="text-[9px] font-bold px-2 py-0.2 rounded-full bg-[#1C2228] border border-[#2A323B] text-[#8A99AD]">
+                                NO RSVP
+                              </span>
                             )}
-                          </span>
+                            <span
+                              className={`w-4 h-4 rounded flex items-center justify-center shrink-0 ${
+                                isChecked
+                                  ? 'bg-[#FF6B00] text-black'
+                                  : 'border border-[#8A99AD]'
+                              }`}
+                            >
+                              {isChecked && (
+                                <Check className="w-3 h-3 stroke-[3.5]" />
+                              )}
+                            </span>
+                          </div>
                         </button>
                       )
                     })}
@@ -1262,7 +1460,124 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
               </div>
             )}
 
-            {/* 3. QUALIFICATION RANDOMIZER BOX (Matching Wireframe) */}
+            {/* 4. GUEST RACERS SECTION (Single-tap "+ ADD GUEST RACER" + inline edit Name, Surname, Number, Team) */}
+            <div className="w-full bg-[#1C2228] border border-[#2A323B] rounded-2xl p-3 flex flex-col gap-2 shadow-md">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-col min-w-0">
+                  <span className="font-display font-extrabold text-xs tracking-wider text-[#38BDF8] uppercase">
+                    GUEST RACERS ({guestRacers.length})
+                  </span>
+                  <span className="text-[10px] text-[#8A99AD]">
+                    Add non-app drivers with custom name, surname & number
+                  </span>
+                </div>
+
+                {!isQualyLocked && (
+                  <button
+                    type="button"
+                    onClick={handleAddGuestRacer}
+                    className="h-8 px-3 rounded-full bg-[#38BDF8]/15 hover:bg-[#38BDF8]/25 border border-[#38BDF8]/60 text-[#38BDF8] font-display font-extrabold text-xs uppercase tracking-wider flex items-center gap-1 shrink-0 transition active:scale-95 cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>ADD GUEST</span>
+                  </button>
+                )}
+              </div>
+
+              {guestRacers.length > 0 && (
+                <div className="flex flex-col gap-2 max-h-44 overflow-y-auto pr-0.5">
+                  {guestRacers.map((guest, gIdx) => {
+                    const previewTrackId = buildGuestTrackDriverId(
+                      guest,
+                      selectedMemberIdsForQualy.length + gIdx + 1
+                    )
+                    return (
+                      <div
+                        key={guest.id}
+                        className="w-full bg-[#14191E] border border-[#2A323B] rounded-xl p-2.5 flex flex-col gap-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-mono font-bold text-[#38BDF8] truncate">
+                            ID: {previewTrackId}
+                          </span>
+                          {!isQualyLocked && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveGuestRacer(guest.id)}
+                              title="Remove guest racer"
+                              className="text-[#8A99AD] hover:text-red-400 transition cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-12 gap-1.5">
+                          <input
+                            type="text"
+                            disabled={isQualyLocked}
+                            value={guest.firstName}
+                            onChange={(e) =>
+                              handleUpdateGuestRacer(guest.id, {
+                                firstName: e.target.value,
+                              })
+                            }
+                            placeholder="Name"
+                            className="col-span-5 bg-[#1C2228] border border-[#2A323B] focus:border-[#FF6B00] rounded-lg px-2.5 py-1 text-xs font-bold text-white placeholder-[#8A99AD]/70 focus:outline-none disabled:opacity-60"
+                          />
+                          <input
+                            type="text"
+                            disabled={isQualyLocked}
+                            value={guest.surname}
+                            onChange={(e) =>
+                              handleUpdateGuestRacer(guest.id, {
+                                surname: e.target.value,
+                              })
+                            }
+                            placeholder="Surname"
+                            className="col-span-5 bg-[#1C2228] border border-[#2A323B] focus:border-[#FF6B00] rounded-lg px-2.5 py-1 text-xs font-bold text-white placeholder-[#8A99AD]/70 focus:outline-none disabled:opacity-60"
+                          />
+                          <input
+                            type="text"
+                            disabled={isQualyLocked}
+                            value={guest.driverNumber}
+                            onChange={(e) =>
+                              handleUpdateGuestRacer(guest.id, {
+                                driverNumber: e.target.value,
+                              })
+                            }
+                            placeholder="#"
+                            className="col-span-2 bg-[#1C2228] border border-[#2A323B] focus:border-[#FF6B00] rounded-lg px-1.5 py-1 text-center font-mono text-xs font-bold text-[#FF6B00] placeholder-[#8A99AD]/70 focus:outline-none disabled:opacity-60"
+                          />
+                        </div>
+
+                        {teams.length > 0 && (
+                          <select
+                            disabled={isQualyLocked}
+                            value={guest.teamName}
+                            onChange={(e) =>
+                              handleUpdateGuestRacer(guest.id, {
+                                teamName: e.target.value,
+                              })
+                            }
+                            className="w-full bg-[#1C2228] border border-[#2A323B] focus:border-[#38BDF8] rounded-lg px-2.5 py-1 text-[11px] font-bold text-white focus:outline-none cursor-pointer disabled:opacity-60"
+                          >
+                            <option value="">No Team (Independent Guest)</option>
+                            {teams.map((t) => (
+                              <option key={t.id} value={t.name}>
+                                Team: {t.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* 5. QUALIFICATION RANDOMIZER BOX */}
             <div
               className={`w-full bg-[#1C2228] border-2 rounded-3xl p-4 flex flex-col gap-3 shadow-xl transition ${
                 isQualyLocked
@@ -1278,8 +1593,9 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                   </span>
                   <span className="text-[10px] font-bold text-[#8A99AD] uppercase tracking-wider">
                     {parsedParticipantCount} Participants ·{' '}
-                    {parsedAvailableKarts} Karts → {expectedQualyHeatCount}{' '}
-                    Equal Qualy {expectedQualyHeatCount === 1 ? 'Heat' : 'Heats'}
+                    {parsedAvailableKarts} Karts →{' '}
+                    {parsedParticipantCount > 0 ? expectedQualyHeatCount : 0}{' '}
+                    Qualy {expectedQualyHeatCount === 1 ? 'Heat' : 'Heats'}
                   </span>
                 </div>
 
@@ -1301,8 +1617,9 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
+                    disabled={parsedParticipantCount === 0}
                     onClick={handleRandomizeQualification}
-                    className="h-10 rounded-full bg-[#FF6B00] hover:bg-[#ff7b1a] active:scale-[0.98] text-black font-display font-extrabold text-sm tracking-wider uppercase flex items-center justify-center gap-1.5 shadow-md shadow-[#FF6B00]/20 transition cursor-pointer"
+                    className="h-10 rounded-full bg-[#FF6B00] hover:bg-[#ff7b1a] active:scale-[0.98] text-black font-display font-extrabold text-sm tracking-wider uppercase flex items-center justify-center gap-1.5 shadow-md shadow-[#FF6B00]/20 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Shuffle className="w-4 h-4 stroke-[2.5]" />
                     <span>
@@ -1407,16 +1724,20 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                 </div>
               )}
 
-              {/* Inner Framed Scrollable Driver List (Matching "Driver name - Qualy A" Wireframe) */}
+              {/* Inner Framed Scrollable Driver List */}
               <div className="w-full bg-[#14191E]/85 border-2 border-[#2A323B] rounded-2xl p-3 flex flex-col gap-2 max-h-64 overflow-y-auto">
                 {filteredQualySlots.length === 0 ? (
                   <div className="py-8 flex flex-col items-center justify-center text-center gap-1.5">
                     <Shuffle className="w-8 h-8 text-[#8A99AD]/60" />
                     <p className="font-display font-extrabold text-sm tracking-wider text-white uppercase">
-                      TAP RANDOMIZE TO GENERATE QUALY ORDER
+                      {parsedParticipantCount === 0
+                        ? 'NO PARTICIPATING RACERS YET'
+                        : 'TAP RANDOMIZE TO GENERATE QUALY ORDER'}
                     </p>
-                    <p className="text-[11px] text-[#8A99AD] max-w-[230px]">
-                      Drivers will be randomly distributed into equal heats (Qualy A, B, C...) based on your available kart count.
+                    <p className="text-[11px] text-[#8A99AD] max-w-[240px]">
+                      {parsedParticipantCount === 0
+                        ? 'Racers who press PARTICIPATE appear automatically. You can also check racers in above or tap ADD GUEST.'
+                        : 'Participating racers and added guests will be randomly split into Qualy A, B, C... based on available karts.'}
                     </p>
                   </div>
                 ) : (
@@ -1435,6 +1756,11 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                             ({slot.trackDriverId})
                           </span>
                         </span>
+                        {slot.isGuestSlot && (
+                          <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.2 rounded-full bg-[#38BDF8]/15 border border-[#38BDF8]/50 text-[#38BDF8] shrink-0">
+                            GUEST
+                          </span>
+                        )}
                       </div>
                       <span
                         className={`text-[11px] font-display font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full border shrink-0 ${getQualyBadgeClass(
