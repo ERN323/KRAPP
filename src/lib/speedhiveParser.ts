@@ -200,15 +200,29 @@ export function buildMemberTrackDriverId(
 ): string {
   let first = (member.firstName || '').trim()
   let last = (member.surname || '').trim()
+  const num = (member.driverNumber || '').trim() || String(idx + 1)
+
   if (!first && !last) {
-    const parts = (member.displayName || member.handle.replace(/^@/, ''))
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean)
+    const rawDisplay = (
+      member.displayName || member.handle.replace(/^@/, '')
+    ).trim()
+
+    // If displayName is already in Track Driver ID format (e.g. "G.Racer36 - 40" or "E.Adlers - 33"), keep it intact!
+    if (/^[^\s.]+\.[^\s-]+\s*-\s*\d+$/i.test(rawDisplay)) {
+      return rawDisplay.replace(/\s*-\s*/, ' - ')
+    }
+
+    // Strip any trailing " - <number>" before splitting into first/last name
+    const withoutNum = rawDisplay.replace(/\s*-\s*\d+\s*$/, '').trim()
+    if (/^[^\s.]+\.[^\s]+$/i.test(withoutNum)) {
+      return `${withoutNum} - ${num}`
+    }
+
+    const parts = withoutNum.split(/\s+/).filter(Boolean)
     first = parts[0] || 'Driver'
     last = parts.slice(1).join(' ')
   }
-  const num = (member.driverNumber || '').trim() || String(idx + 1)
+
   if (first && last) {
     const capLast = last.charAt(0).toUpperCase() + last.slice(1)
     return `${first.charAt(0).toUpperCase()}.${capLast} - ${num}`

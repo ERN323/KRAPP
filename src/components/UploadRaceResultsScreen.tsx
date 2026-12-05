@@ -361,6 +361,37 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
     )
   }
 
+  // Resolve which Final (A, B, C, D...) a driver belongs to based on Class header or Combined Qualy rank
+  const resolveFinalLetterForRow = (row: ParsedSessionRow): string => {
+    const classMatch = (row.className || '').match(/\bfinal\s*([A-Z])\b/i)
+    if (classMatch) {
+      return classMatch[1].toUpperCase()
+    }
+    if (row.matchedDriverId && eventUploadState.combinedQuali.length > 0) {
+      const qEntry = eventUploadState.combinedQuali.find(
+        (q) => q.driverId === row.matchedDriverId
+      )
+      if (qEntry && qEntry.splitPos > 0) {
+        const idx = Math.min(
+          25,
+          Math.floor((qEntry.splitPos - 1) / parsedAvailableKarts)
+        )
+        return String.fromCharCode(65 + idx)
+      }
+      // Driver was not in Qualy — place in the last Final rather than jumping into Final A
+      const lastFinalIdx = Math.min(
+        25,
+        Math.max(
+          0,
+          Math.ceil(eventUploadState.combinedQuali.length / parsedAvailableKarts) -
+            1
+        )
+      )
+      return String.fromCharCode(65 + lastFinalIdx)
+    }
+    return 'A'
+  }
+
   // Download SpeedHive-compatible CSV template (for Step 4 "DOWNLOAD CSV FOR DATA UPLOAD")
   const handleDownloadUploadTemplateCsv = () => {
     if (!selectedEvent) return
@@ -377,12 +408,27 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
             comp: s.trackDriverId,
             cls: `Qualy ${s.qualyLetter}`,
           }))
-        : members.map((m, idx) => ({
-            pos: idx + 1,
-            num: m.driverNumber || String(idx + 1),
-            comp: buildMemberTrackDriverId(m, idx),
-            cls: league.name,
-          }))
+        : !isQualy && finalsSplitGroups.length > 0
+          ? finalsSplitGroups.flatMap((grp) =>
+              grp.entries.map((e, eIdx) => {
+                const mObj = members.find((m) => m.driverId === e.driverId)
+                const compId = mObj
+                  ? buildMemberTrackDriverId(mObj, eIdx)
+                  : e.displayName
+                return {
+                  pos: e.gridPosInFinal,
+                  num: e.driverNumber || String(eIdx + 1),
+                  comp: compId,
+                  cls: `Final ${grp.letter}`,
+                }
+              })
+            )
+          : members.map((m, idx) => ({
+              pos: idx + 1,
+              num: m.driverNumber || String(idx + 1),
+              comp: buildMemberTrackDriverId(m, idx),
+              cls: league.name,
+            }))
 
     const rows = sourceList.map((r) =>
       isQualy
@@ -428,21 +474,8 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
 
     const merged = Array.from(byKey.values())
 
-    const getDriverFinalLetter = (r: ParsedSessionRow): string => {
-      if (r.matchedDriverId) {
-        const qEntry = eventUploadState.combinedQuali.find(
-          (q) => q.driverId === r.matchedDriverId
-        )
-        if (qEntry && qEntry.splitPos > 0) {
-          const idx = Math.min(
-            25,
-            Math.floor((qEntry.splitPos - 1) / parsedAvailableKarts)
-          )
-          return String.fromCharCode(65 + idx)
-        }
-      }
-      return 'A'
-    }
+    const getDriverFinalLetter = (r: ParsedSessionRow): string =>
+      resolveFinalLetterForRow(r)
 
     const statusOrder: Record<SessionResultStatus, number> = {
       FIN: 0,
@@ -752,6 +785,8 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
             secondBestLapMs: r.secondBestLapMs,
             bestLapNo: r.bestLapNo,
             bestSpeedKmh: r.bestSpeedKmh,
+            finalLetter:
+              kindToUpload === 'FINAL' ? resolveFinalLetterForRow(r) : null,
             raw: {
               ...r.raw,
               Pos: String(idx + 1),
@@ -1672,9 +1707,17 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {uploadMode === 'QUALY' && (
+                          {uploadMode === 'QUALY' ? (
                             <span className="text-[9px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-[#38BDF8]/15 border border-[#38BDF8]/40 text-[#38BDF8]">
                               → FINAL {projectedFinalLetter}
+                            </span>
+                          ) : (
+                            <span
+                              className={`text-[9px] font-extrabold uppercase px-2 py-0.5 rounded-full border ${getQualyBadgeClass(
+                                resolveFinalLetterForRow(row)
+                              )}`}
+                            >
+                              FINAL {resolveFinalLetterForRow(row)}
                             </span>
                           )}
                           <select

@@ -573,23 +573,39 @@ export function App() {
 
     let first = (member.firstName || '').trim()
     let last = (member.surname || '').trim()
+    const cleanNumber = (member.driverNumber || '').trim() || String(index + 1)
+    const teamFromRoster = leagueTeams.find((t) =>
+      t.members.some((m) => m.driverId === member.driverId)
+    )?.name
+    const cleanTeam = (member.teamName || teamFromRoster || '').trim()
 
     if (!first && !last) {
       const fallbackFull = (
         member.displayName || member.handle.replace(/^@/, '')
       ).trim()
-      const parts = fallbackFull.split(/\s+/).filter(Boolean)
+
+      // Preserve already-formatted guest/track Driver IDs like "G.Racer36 - 40"
+      const alreadyTrackIdMatch = fallbackFull.match(
+        /^([^\s.]+)\.([^\s-]+)\s*-\s*(\d+)$/i
+      )
+      if (alreadyTrackIdMatch) {
+        return {
+          name: alreadyTrackIdMatch[1],
+          surname: alreadyTrackIdMatch[2],
+          number: alreadyTrackIdMatch[3] || cleanNumber,
+          team: cleanTeam,
+          driverId: `${alreadyTrackIdMatch[1]}.${alreadyTrackIdMatch[2]} - ${alreadyTrackIdMatch[3]}`,
+        }
+      }
+
+      const withoutNum = fallbackFull.replace(/\s*-\s*\d+\s*$/, '').trim()
+      const parts = withoutNum.split(/\s+/).filter(Boolean)
       first = parts[0] || 'Driver'
       last = parts.slice(1).join(' ')
     }
 
     const cleanName = toTitleWords(first)
     const cleanSurname = toTitleWords(last)
-    const cleanNumber = (member.driverNumber || '').trim() || String(index + 1)
-    const teamFromRoster = leagueTeams.find((t) =>
-      t.members.some((m) => m.driverId === member.driverId)
-    )?.name
-    const cleanTeam = (member.teamName || teamFromRoster || '').trim()
 
     // Format: [first letter of name].[surname] - [driver number] -> e.g. "E.Adlers - 33"
     const firstInitial = cleanName ? cleanName.charAt(0).toUpperCase() : ''

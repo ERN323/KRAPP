@@ -892,6 +892,7 @@ export async function uploadSessionResultsInSupabase(input: {
     secondBestLapMs: number | null
     bestLapNo: number | null
     bestSpeedKmh: number | null
+    finalLetter?: string | null
     raw: Record<string, string>
   }[]
 }): Promise<string> {
@@ -899,7 +900,7 @@ export async function uploadSessionResultsInSupabase(input: {
     p_event_id: input.eventId,
     p_kind: input.kind,
     p_batch_no: input.kind === 'QUALI' ? input.batchNo || 1 : null,
-    p_final_letter: input.kind === 'FINAL' ? input.finalLetter || 'A' : null,
+    p_final_letter: input.kind === 'FINAL' ? input.finalLetter || null : null,
     p_max_karts: input.maxKarts || 12,
     p_rows: input.rows,
   })
