@@ -660,7 +660,7 @@ export function computeAlphabeticalFinalsSplit(
   const finals: FinalGroupSplit[] = []
 
   for (let f = 0; f < numFinals; f++) {
-    const letter = String.fromCharCode(65 + f) // 'A', 'B', 'C', 'D'...
+    const letter = getQualyGroupLabel(f) // 'A', 'B', 'C', 'D'...
     const slice = eligible.slice(f * safeMax, (f + 1) * safeMax)
     finals.push({
       letter,
@@ -672,4 +672,110 @@ export function computeAlphabeticalFinalsSplit(
   }
 
   return finals
+}
+
+export function exportFinalGridCsv(params: {
+  raceName: string
+  finalsGroups: FinalGroupSplit[]
+  members: LeagueMemberItem[]
+  teamLookup: (driverId: string) => string
+}): { fileName: string; driverCount: number; finalCount: number } {
+  const { raceName, finalsGroups, members, teamLookup } = params
+
+  const escapeCsv = (val: string) => {
+    const s = String(val ?? '')
+    if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+      return `"${s.replace(/"/g, '""')}"`
+    }
+    return s
+  }
+
+  const header =
+    'Final Group,Grid Pos,Qualy Pos,Name,Surname,Number,Team,Driver ID,Qualy Best Lap'
+
+  const rows: string[] = []
+  let globalIdx = 0
+
+  for (const grp of finalsGroups) {
+    for (const entry of grp.entries) {
+      const member = members.find((m) => m.driverId === entry.driverId)
+
+      let firstName = (member?.firstName || entry.firstName || '').trim()
+      let surname = (member?.surname || entry.surname || '').trim()
+      const rawDisplay = (entry.displayName || member?.displayName || '').trim()
+
+      // Fallback parsing if firstName/surname are empty (e.g. guest accounts)
+      if (!firstName && !surname && rawDisplay) {
+        const withoutNum = rawDisplay.replace(/\s*-\s*\d+\s*$/, '').trim()
+        const dotMatch = withoutNum.match(/^([^\s.]+)\.(.+)$/)
+        if (dotMatch) {
+          firstName = dotMatch[1].trim()
+          surname = dotMatch[2].trim()
+        } else {
+          const parts = withoutNum.split(/\s+/).filter(Boolean)
+          firstName = parts[0] || rawDisplay
+          surname = parts.slice(1).join(' ')
+        }
+      }
+
+      const numFromDisplay = rawDisplay.match(/\s*-\s*(\d+)\s*$/)?.[1] || ''
+      const driverNumber =
+        (member?.driverNumber || entry.driverNumber || numFromDisplay || '').trim() ||
+        String(globalIdx + 1)
+
+      const teamName = (member?.teamName || teamLookup(entry.driverId) || '').trim()
+
+      let trackDriverId: string
+      if (member) {
+        trackDriverId = buildMemberTrackDriverId(member, globalIdx)
+      } else if (/^[^\s.]+\.[^\s-]+\s*-\s*\d+$/i.test(rawDisplay)) {
+        trackDriverId = rawDisplay.replace(/\s*-\s*/, ' - ')
+      } else if (firstName && surname) {
+        const capLast = surname.charAt(0).toUpperCase() + surname.slice(1)
+        trackDriverId = `${firstName.charAt(0).toUpperCase()}.${capLast} - ${driverNumber}`
+      } else {
+        trackDriverId = `${rawDisplay || 'Driver'} - ${driverNumber}`
+      }
+
+      const bestLapStr = formatMsToLapText(entry.bestLapMs) || 'DNS'
+
+      rows.push(
+        [
+          escapeCsv(`Final ${grp.letter}`),
+          escapeCsv(String(entry.gridPosInFinal)),
+          escapeCsv(String(entry.splitPos)),
+          escapeCsv(firstName),
+          escapeCsv(surname),
+          escapeCsv(driverNumber),
+          escapeCsv(teamName),
+          escapeCsv(trackDriverId),
+          escapeCsv(bestLapStr),
+        ].join(',')
+      )
+      globalIdx++
+    }
+  }
+
+  const safeRaceSlug = raceName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+  const fileName = `${safeRaceSlug || 'race'}_final_grid.csv`
+
+  const csv = '\uFEFF' + [header, ...rows].join('\r\n')
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = fileName
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
+
+  return {
+    fileName,
+    driverCount: rows.length,
+    finalCount: finalsGroups.length,
+  }
 }

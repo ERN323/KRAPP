@@ -43,6 +43,10 @@ import { InviteRacersModal } from './components/InviteRacersModal'
 import { UploadRaceResultsScreen } from './components/UploadRaceResultsScreen'
 import { LeagueStandingsScreen } from './components/LeagueStandingsScreen'
 import {
+  computeAlphabeticalFinalsSplit,
+  exportFinalGridCsv,
+} from './lib/speedhiveParser'
+import {
   KartingTrackInfo,
   TrackConfigCode,
   filterKartingTracks,
@@ -82,6 +86,7 @@ import {
   deleteLeagueRaceInSupabase,
   setRaceRsvpInSupabase,
   fetchLeagueInviteInfoInSupabase,
+  fetchEventUploadStateInSupabase,
   PENDING_INVITE_STORAGE_KEY,
   signOutUser,
 } from './lib/leaguesRepo'
@@ -258,6 +263,11 @@ export function App() {
     null
   )
   const [isDeletingRace, setIsDeletingRace] = useState(false)
+  const [isExportingFinalGrid, setIsExportingFinalGrid] = useState(false)
+  const [finalGridExportFeedback, setFinalGridExportFeedback] = useState<{
+    type: 'success' | 'error'
+    text: string
+  } | null>(null)
 
   // Notifications State
   const [notifications, setNotifications] = useState<AppNotification[]>([])
@@ -1399,6 +1409,92 @@ export function App() {
     setLeagueMembers(members)
     setLeagueTeams(teams)
     setLeagueRaceEvents(events)
+  }
+
+  const handleExportRaceFinalGrid = async (race: LeagueRaceEvent) => {
+    if (!selectedLeague) return
+    setIsExportingFinalGrid(true)
+    setFinalGridExportFeedback(null)
+    try {
+      const [uploadState, loadedMembers, loadedTeams] = await Promise.all([
+        fetchEventUploadStateInSupabase(race.id),
+        leagueMembers.length > 0
+          ? Promise.resolve(leagueMembers)
+          : fetchLeagueMembers(selectedLeague.id),
+        leagueTeams.length > 0
+          ? Promise.resolve(leagueTeams)
+          : fetchLeagueTeamsWithRosters(selectedLeague.id),
+      ])
+
+      if (leagueMembers.length === 0 && loadedMembers.length > 0) {
+        setLeagueMembers(loadedMembers)
+      }
+      if (leagueTeams.length === 0 && loadedTeams.length > 0) {
+        setLeagueTeams(loadedTeams)
+      }
+
+      if (uploadState.combinedQuali.length === 0) {
+        setFinalGridExportFeedback({
+          type: 'error',
+          text: 'No qualification results uploaded yet. Upload Qualification results first to generate the Final grid.',
+        })
+        return
+      }
+
+      let maxKarts = 12
+      try {
+        const storedRaw = localStorage.getItem(
+          `krapp_qualy_randomizer_v1_${selectedLeague.id}_${race.id}`
+        )
+        if (storedRaw) {
+          const parsed = JSON.parse(storedRaw) as { availableKartCount?: number }
+          if (parsed.availableKartCount && parsed.availableKartCount > 0) {
+            maxKarts = parsed.availableKartCount
+          }
+        }
+      } catch {
+        // default to 12 karts per final
+      }
+
+      const finalsGroups = computeAlphabeticalFinalsSplit(
+        uploadState.combinedQuali,
+        maxKarts
+      )
+      if (finalsGroups.length === 0) {
+        setFinalGridExportFeedback({
+          type: 'error',
+          text: 'No eligible (non-DSQ) drivers found in Qualification results.',
+        })
+        return
+      }
+
+      const res = exportFinalGridCsv({
+        raceName: race.name,
+        finalsGroups,
+        members: loadedMembers,
+        teamLookup: (driverId) =>
+          loadedTeams.find((t) =>
+            t.members.some((tm) => tm.driverId === driverId)
+          )?.name || '',
+      })
+
+      setFinalGridExportFeedback({
+        type: 'success',
+        text: `Exported ${res.driverCount} drivers across ${res.finalCount} Final${
+          res.finalCount === 1 ? '' : 's'
+        } (${res.fileName})`,
+      })
+    } catch (err: unknown) {
+      setFinalGridExportFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Failed to export Final grid CSV',
+      })
+    } finally {
+      setIsExportingFinalGrid(false)
+    }
   }
 
   const handleSetRaceRsvp = async (status: 'PARTICIPATE' | 'PASS') => {
@@ -4820,6 +4916,7 @@ export function App() {
                           setSelectedRaceForDetail(race)
                           setIsChangingRaceRsvp(false)
                           setConfirmDeleteRaceId(null)
+                          setFinalGridExportFeedback(null)
                           setIsDirectionsOpen(false)
                           setActiveView('league-race-detail')
                         }
@@ -5074,30 +5171,60 @@ export function App() {
                               </div>
                             </div>
                           ) : (
-                            <div className="grid grid-cols-2 gap-2.5 w-full">
+                            <div className="flex flex-col gap-2 w-full">
                               <button
                                 type="button"
+                                disabled={isExportingFinalGrid}
                                 onClick={() =>
-                                  handleOpenEditRace(selectedRaceForDetail)
-                                }
-                                className="h-9 rounded-full bg-[#14191E] hover:bg-[#242C35] border border-[#FF6B00]/60 text-[#FF6B00] font-display font-extrabold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                                EDIT RACE
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setConfirmDeleteRaceId(
-                                    selectedRaceForDetail.id
+                                  handleExportRaceFinalGrid(
+                                    selectedRaceForDetail
                                   )
                                 }
-                                className="h-9 rounded-full bg-[#dc2626]/20 hover:bg-[#dc2626] text-red-400 hover:text-white border border-red-500/50 font-display font-extrabold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer"
+                                className="w-full h-9 rounded-full bg-[#FF6B00] hover:bg-[#ff7b1a] active:scale-[0.99] text-black font-display font-extrabold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-md shadow-[#FF6B00]/20 transition cursor-pointer disabled:opacity-50"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                DELETE RACE
+                                <Download className="w-3.5 h-3.5 stroke-[2.5]" />
+                                {isExportingFinalGrid
+                                  ? 'EXPORTING FINAL GRID...'
+                                  : 'EXPORT FINAL GRID (CSV)'}
                               </button>
+
+                              {finalGridExportFeedback && (
+                                <p
+                                  className={`text-[11px] font-bold text-center ${
+                                    finalGridExportFeedback.type === 'success'
+                                      ? 'text-[#22C55E]'
+                                      : 'text-[#FF6B00]'
+                                  }`}
+                                >
+                                  {finalGridExportFeedback.text}
+                                </p>
+                              )}
+
+                              <div className="grid grid-cols-2 gap-2.5 w-full">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleOpenEditRace(selectedRaceForDetail)
+                                  }
+                                  className="h-9 rounded-full bg-[#14191E] hover:bg-[#242C35] border border-[#FF6B00]/60 text-[#FF6B00] font-display font-extrabold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                  EDIT RACE
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setConfirmDeleteRaceId(
+                                      selectedRaceForDetail.id
+                                    )
+                                  }
+                                  className="h-9 rounded-full bg-[#dc2626]/20 hover:bg-[#dc2626] text-red-400 hover:text-white border border-red-500/50 font-display font-extrabold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  DELETE RACE
+                                </button>
+                              </div>
                             </div>
                           )}
                         </div>

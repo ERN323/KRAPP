@@ -40,6 +40,7 @@ import {
   buildMemberTrackDriverId,
   generateQualyOrderSlots,
   computeAlphabeticalFinalsSplit,
+  exportFinalGridCsv,
   formatMsToLapText,
 } from '../lib/speedhiveParser'
 
@@ -143,6 +144,8 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
   })
   const [loadingEventState, setLoadingEventState] = useState(false)
   const [showFinalsSplit, setShowFinalsSplit] = useState(false)
+  const [finalKartsCountInput, setFinalKartsCountInput] = useState<string>('12')
+  const [finalExportMsg, setFinalExportMsg] = useState('')
 
   // Step 4: Data Upload & Validation State
   const [parsedRows, setParsedRows] = useState<ParsedSessionRow[]>([])
@@ -196,6 +199,7 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
     setErrorMsg('')
     setSuccessMsg('')
     setQualyStatusMsg('')
+    setFinalExportMsg('')
     setConfirmUnlocking(false)
     setQualyGroupFilter('ALL')
     setParsedRows([])
@@ -210,6 +214,7 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
       setQualyLockedAt(stored.lockedAt)
       setParticipantCountInput(String(stored.participantCount))
       setAvailableKartCountInput(String(stored.availableKartCount))
+      setFinalKartsCountInput(String(stored.availableKartCount))
     } else {
       setQualySlots([])
       setIsQualyLocked(false)
@@ -218,6 +223,7 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
         String(members.length > 0 ? members.length : 12)
       )
       setAvailableKartCountInput('12')
+      setFinalKartsCountInput('12')
     }
 
     refreshEventState(ev.id)
@@ -232,6 +238,10 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
     1,
     parseInt(availableKartCountInput, 10) || 12
   )
+  const parsedFinalKarts = Math.max(
+    1,
+    parseInt(finalKartsCountInput, 10) || parsedAvailableKarts
+  )
 
   const expectedQualyHeatCount = Math.max(
     1,
@@ -241,8 +251,24 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
   // Compute Alphabetical Finals Split (A, B, C...) from Combined Qualifying
   const finalsSplitGroups = computeAlphabeticalFinalsSplit(
     eventUploadState.combinedQuali,
-    parsedAvailableKarts
+    parsedFinalKarts
   )
+
+  // Export Final Starting Grid CSV for the track owner (Final A, Final B, Final C...)
+  const handleExportFinalGridCsv = () => {
+    if (!selectedEvent || finalsSplitGroups.length === 0) return
+    const result = exportFinalGridCsv({
+      raceName: selectedEvent.name,
+      finalsGroups: finalsSplitGroups,
+      members,
+      teamLookup: lookupTeamName,
+    })
+    setFinalExportMsg(
+      `Exported ${result.driverCount} drivers across ${result.finalCount} Final${
+        result.finalCount === 1 ? '' : 's'
+      } to ${result.fileName}!`
+    )
+  }
 
   // Generate randomized Qualification order (`Qualy A`, `Qualy B`, `Qualy C`, ...)
   const handleRandomizeQualification = () => {
@@ -374,7 +400,7 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
       if (qEntry && qEntry.splitPos > 0) {
         const idx = Math.min(
           25,
-          Math.floor((qEntry.splitPos - 1) / parsedAvailableKarts)
+          Math.floor((qEntry.splitPos - 1) / parsedFinalKarts)
         )
         return String.fromCharCode(65 + idx)
       }
@@ -383,7 +409,7 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
         25,
         Math.max(
           0,
-          Math.ceil(eventUploadState.combinedQuali.length / parsedAvailableKarts) -
+          Math.ceil(eventUploadState.combinedQuali.length / parsedFinalKarts) -
             1
         )
       )
@@ -760,7 +786,8 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
         kind: kindToUpload,
         batchNo: kindToUpload === 'QUALI' ? 1 : null,
         finalLetter: null,
-        maxKarts: parsedAvailableKarts,
+        maxKarts:
+          kindToUpload === 'FINAL' ? parsedFinalKarts : parsedAvailableKarts,
         rows: sortedRows.map((r, idx) => {
           const matchedMember = members.find(
             (m) => m.driverId === r.matchedDriverId
@@ -997,37 +1024,62 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
           {/* Two Big Stacked Cards Matching Wireframe: RACE & QUALIFICATION */}
           <div className="flex-1 flex flex-col gap-4">
             {/* 1. RACE CARD */}
-            <button
-              type="button"
-              onClick={() => {
-                setUploadMode('RACE')
-                setErrorMsg('')
-                setSuccessMsg('')
-                setParsedRows([])
-                setParseWarnings([])
-                setUploadedFileNames([])
-                setPhotoPreviewUrl(null)
-                setStep('upload-data')
-              }}
-              className="group w-full flex-1 min-h-[180px] bg-[#1C2228] hover:bg-[#222930] border-2 border-[#2A323B] hover:border-[#FF6B00]/80 active:scale-[0.99] transition-all rounded-3xl p-6 flex flex-col items-center justify-center text-center gap-2 shadow-xl cursor-pointer relative"
-            >
-              <div className="w-14 h-14 rounded-2xl bg-[#14191E] border border-[#2A323B] group-hover:border-[#FF6B00]/60 flex items-center justify-center text-[#FF6B00] mb-1">
-                <Flag className="w-7 h-7" />
-              </div>
-              <span className="font-display font-extrabold text-3xl tracking-wider text-[#FF6B00] uppercase">
-                RACE
-              </span>
-              <span className="text-xs text-[#8A99AD] max-w-[230px]">
-                Upload Final A / B / C race results & view alphabetical Finals grid
-              </span>
-              {finalsSplitGroups.length > 0 && (
-                <span className="mt-1 text-[10px] font-extrabold uppercase tracking-wider px-3 py-0.5 rounded-full bg-[#38BDF8]/15 border border-[#38BDF8]/40 text-[#38BDF8]">
-                  Finals A–
-                  {finalsSplitGroups[finalsSplitGroups.length - 1].letter} Ready
-                  ({qualyUploadedCount} Qualy Drivers)
+            <div className="flex-1 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setUploadMode('RACE')
+                  setErrorMsg('')
+                  setSuccessMsg('')
+                  setFinalExportMsg('')
+                  setParsedRows([])
+                  setParseWarnings([])
+                  setUploadedFileNames([])
+                  setPhotoPreviewUrl(null)
+                  setStep('upload-data')
+                }}
+                className="group w-full flex-1 min-h-[165px] bg-[#1C2228] hover:bg-[#222930] border-2 border-[#2A323B] hover:border-[#FF6B00]/80 active:scale-[0.99] transition-all rounded-3xl p-6 flex flex-col items-center justify-center text-center gap-2 shadow-xl cursor-pointer relative"
+              >
+                <div className="w-14 h-14 rounded-2xl bg-[#14191E] border border-[#2A323B] group-hover:border-[#FF6B00]/60 flex items-center justify-center text-[#FF6B00] mb-1">
+                  <Flag className="w-7 h-7" />
+                </div>
+                <span className="font-display font-extrabold text-3xl tracking-wider text-[#FF6B00] uppercase">
+                  RACE
                 </span>
+                <span className="text-xs text-[#8A99AD] max-w-[230px]">
+                  Upload Final A / B / C race results & export alphabetical Finals grid
+                </span>
+                {finalsSplitGroups.length > 0 && (
+                  <span className="mt-1 text-[10px] font-extrabold uppercase tracking-wider px-3 py-0.5 rounded-full bg-[#38BDF8]/15 border border-[#38BDF8]/40 text-[#38BDF8]">
+                    Finals A
+                    {finalsSplitGroups.length > 1
+                      ? `–${finalsSplitGroups[finalsSplitGroups.length - 1].letter}`
+                      : ''}{' '}
+                    Ready ({qualyUploadedCount} Qualy Drivers)
+                  </span>
+                )}
+              </button>
+
+              {finalsSplitGroups.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleExportFinalGridCsv}
+                  className="w-full rounded-full h-11 px-5 bg-[#14191E] hover:bg-[#192026] border-2 border-[#FF6B00] active:scale-[0.99] transition-all flex items-center justify-center gap-2 shadow-md cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-[#FF6B00]" />
+                  <span className="font-display font-extrabold text-sm sm:text-base tracking-wider text-[#FF6B00] uppercase">
+                    EXPORT FINAL GRID (FOR TRACK)
+                  </span>
+                </button>
               )}
-            </button>
+
+              {finalExportMsg && (
+                <div className="flex items-center gap-2 bg-[#38BDF8]/10 border border-[#38BDF8]/40 rounded-2xl p-2.5 text-[11px] text-[#38BDF8] font-semibold">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{finalExportMsg}</span>
+                </div>
+              )}
+            </div>
 
             {/* 2. QUALIFICATION CARD */}
             <button
@@ -1136,7 +1188,10 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
                 min={1}
                 disabled={isQualyLocked}
                 value={availableKartCountInput}
-                onChange={(e) => setAvailableKartCountInput(e.target.value)}
+                onChange={(e) => {
+                  setAvailableKartCountInput(e.target.value)
+                  setFinalKartsCountInput(e.target.value)
+                }}
                 className="w-20 bg-[#14191E] border border-[#2A323B] rounded-full h-7 text-center font-display font-extrabold text-sm text-white focus:outline-none focus:border-[#FF6B00] disabled:cursor-not-allowed disabled:opacity-60"
               />
             </div>
@@ -1487,55 +1542,121 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
             </span>
           </div>
 
-          {/* Optional Finals Grid Preview when in RACE mode */}
+          {/* Finals Starting Grid & Export Box in RACE mode */}
           {uploadMode === 'RACE' && finalsSplitGroups.length > 0 && (
-            <div className="w-full flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={() => setShowFinalsSplit((s) => !s)}
-                className="w-full bg-[#14191E] hover:bg-[#192026] border border-[#38BDF8]/50 rounded-full h-9 px-4 flex items-center justify-center gap-1.5 text-[11px] font-display font-extrabold uppercase tracking-wider text-[#38BDF8] cursor-pointer transition"
-              >
-                <span>
-                  {showFinalsSplit
-                    ? 'HIDE FINALS STARTING GRID'
-                    : `VIEW FINALS GRID (FINAL A–${finalsSplitGroups[finalsSplitGroups.length - 1].letter} FROM QUALY)`}
-                </span>
-              </button>
+            <div className="w-full bg-[#14191E] border border-[#38BDF8]/50 rounded-2xl p-3 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-col min-w-0">
+                  <span className="font-display font-extrabold text-sm tracking-wider text-[#38BDF8] uppercase leading-tight">
+                    FINALS STARTING GRID (FINAL A
+                    {finalsSplitGroups.length > 1
+                      ? `–${finalsSplitGroups[finalsSplitGroups.length - 1].letter}`
+                      : ''}
+                    )
+                  </span>
+                  <span className="text-[10px] text-[#8A99AD] font-semibold">
+                    {eventUploadState.combinedQuali.filter((q) => !q.isDsq).length}{' '}
+                    Qualy drivers split for track owner
+                  </span>
+                </div>
+
+                {/* Inline Karts / Final selector */}
+                <div className="flex items-center gap-1.5 bg-[#1C2228] border border-[#2A323B] rounded-full px-2.5 py-1 shrink-0">
+                  <span className="text-[9px] font-extrabold uppercase tracking-wider text-[#8A99AD]">
+                    KARTS:
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={finalKartsCountInput}
+                    onChange={(e) => setFinalKartsCountInput(e.target.value)}
+                    className="w-10 bg-transparent text-center font-display font-extrabold text-xs text-white focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Action Row: EXPORT FINAL GRID + VIEW/HIDE GRID */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportFinalGridCsv}
+                  className="h-9 rounded-full bg-[#FF6B00] hover:bg-[#ff7b1a] active:scale-[0.98] text-black font-display font-extrabold text-xs tracking-wider uppercase flex items-center justify-center gap-1.5 shadow-md shadow-[#FF6B00]/20 cursor-pointer transition"
+                >
+                  <Download className="w-3.5 h-3.5 stroke-[2.5]" />
+                  <span>EXPORT FINAL GRID</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowFinalsSplit((s) => !s)}
+                  className="h-9 rounded-full bg-[#1C2228] hover:bg-[#242C35] border border-[#38BDF8]/50 text-[#38BDF8] font-display font-extrabold text-xs tracking-wider uppercase flex items-center justify-center gap-1 cursor-pointer transition"
+                >
+                  <span>{showFinalsSplit ? 'HIDE GRID' : 'PREVIEW GRID'}</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${
+                      showFinalsSplit ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {finalExportMsg && (
+                <div className="flex items-center gap-1.5 bg-[#22C55E]/15 border border-[#22C55E]/40 rounded-xl px-2.5 py-1.5 text-[10px] text-[#22C55E] font-bold">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{finalExportMsg}</span>
+                </div>
+              )}
 
               {showFinalsSplit && (
-                <div className="bg-[#14191E] border border-[#38BDF8]/50 rounded-2xl p-3 flex flex-col gap-2">
-                  <span className="font-display font-extrabold text-xs tracking-wider text-[#38BDF8] uppercase">
-                    ALPHABETICAL FINALS GRID (Max {parsedAvailableKarts} / Final)
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto">
-                    {finalsSplitGroups.map((grp) => (
-                      <div
-                        key={grp.letter}
-                        className="bg-[#1C2228] border border-[#2A323B] rounded-xl p-2 flex flex-col gap-1"
-                      >
-                        <span className="font-display font-extrabold text-xs text-[#FF6B00] uppercase">
-                          FINAL {grp.letter} ({grp.entries.length} Drivers)
-                        </span>
-                        {grp.entries.map((e) => (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pt-1">
+                  {finalsSplitGroups.map((grp) => (
+                    <div
+                      key={grp.letter}
+                      className="bg-[#1C2228] border border-[#2A323B] rounded-xl p-2.5 flex flex-col gap-1"
+                    >
+                      <span className="font-display font-extrabold text-xs text-[#FF6B00] uppercase border-b border-[#2A323B] pb-1 mb-0.5">
+                        FINAL {grp.letter} ({grp.entries.length} Drivers)
+                      </span>
+                      {grp.entries.map((e, eIdx) => {
+                        const mObj = members.find(
+                          (m) => m.driverId === e.driverId
+                        )
+                        const label = mObj
+                          ? buildMemberTrackDriverId(mObj, eIdx)
+                          : e.displayName
+                        return (
                           <div
                             key={e.driverId}
                             className="flex items-center justify-between text-[10px] font-mono text-white/90 gap-1"
                           >
                             <span className="truncate">
-                              P{e.gridPosInFinal}. {e.displayName}
+                              P{e.gridPosInFinal}. {label}
                             </span>
                             <span className="text-[#38BDF8] shrink-0">
                               {formatMsToLapText(e.bestLapMs) || 'DNS'}
                             </span>
                           </div>
-                        ))}
-                      </div>
-                    ))}
-                  </div>
+                        )
+                      })}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
           )}
+
+          {uploadMode === 'RACE' &&
+            finalsSplitGroups.length === 0 &&
+            !loadingEventState && (
+              <div className="w-full bg-[#14191E] border border-[#2A323B] rounded-2xl px-3.5 py-2.5 flex items-center gap-2 text-[11px] text-[#8A99AD]">
+                <AlertTriangle className="w-4 h-4 text-[#FF6B00] shrink-0" />
+                <span>
+                  Upload <strong className="text-white">Qualification</strong>{' '}
+                  results first to generate and export the Final starting grid
+                  for the track owner.
+                </span>
+              </div>
+            )}
 
           {/* Hidden File Inputs */}
           <input
@@ -1854,9 +1975,35 @@ export const UploadRaceResultsScreen: React.FC<UploadRaceResultsScreenProps> = (
           )}
 
           {successMsg && (
-            <div className="flex items-center gap-2 bg-[#22C55E]/15 border border-[#22C55E]/50 rounded-2xl p-3 text-xs text-[#22C55E] font-bold">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{successMsg}</span>
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center gap-2 bg-[#22C55E]/15 border border-[#22C55E]/50 rounded-2xl p-3 text-xs text-[#22C55E] font-bold">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{successMsg}</span>
+              </div>
+
+              {uploadMode === 'QUALY' && finalsSplitGroups.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleExportFinalGridCsv}
+                  className="w-full rounded-full h-11 px-5 bg-[#FF6B00] hover:bg-[#ff7b1a] active:scale-[0.99] transition-all flex items-center justify-center gap-2 shadow-lg shadow-[#FF6B00]/25 cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-black stroke-[2.5]" />
+                  <span className="font-display font-extrabold text-sm sm:text-base tracking-wider text-black uppercase">
+                    EXPORT FINAL GRID (FINAL A
+                    {finalsSplitGroups.length > 1
+                      ? `–${finalsSplitGroups[finalsSplitGroups.length - 1].letter}`
+                      : ''}
+                    ) FOR TRACK OWNER
+                  </span>
+                </button>
+              )}
+
+              {uploadMode === 'QUALY' && finalExportMsg && (
+                <div className="flex items-center gap-1.5 bg-[#38BDF8]/15 border border-[#38BDF8]/40 rounded-xl px-3 py-2 text-[11px] text-[#38BDF8] font-bold">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{finalExportMsg}</span>
+                </div>
+              )}
             </div>
           )}
 
